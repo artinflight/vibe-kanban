@@ -5,6 +5,26 @@ archive/revival/Nightly release, not another source milestone. Five fixed outcom
 remain: archive lifecycle; revival/history; Nightly selection; combined candidate;
 qualified staging/cutover handoff. Do not create a new goal or continuation loop.
 
+## November 29 bounded archive-owner handoff
+
+Nightly workspace604d owns the production backup consolidation. This workspace's
+current assignment is one prequalified production cold generation, with its real
+revival message reserved to604d. Do not take over the Nightly scheduler or parent
+goal, dispatch that message, launch agents or restart either production reader.
+
+Current production uses the manager's November28 combined cutover, source57a0134e.
+The writer and protected reader both passed fresh identity/configuration checks.
+Their cached driver still lacks registered worktree pool alias support, so no
+cold receipt exists for the selected canary. The source repair and regression
+checks are prepared here; a source-pinned single-workspace package is in
+`/mnt/vk-storage/vk-archive-release-20261127/archive-owner-canary-20261129`.
+That private handoff contains the exact workspace/session, current preflight,
+manager package hashes and pending Desktop B acceptance. The external manager
+must adopt both role bindings through the existing paired-reader procedure;
+source/config edits are not a reload. No production changes occurred in this
+bounded owner turn. Earlier uninstalled-inspector/cutover notes below are history;
+the installed inspector passed the current canary's process clearance.
+
 ## Working source and authorization
 
 Use `/mnt/vk-storage/vk-archive-release-20261127/source`, branch
@@ -45,25 +65,26 @@ passes with only nine reviewed archive/staging differences. Preserve that merge.
 
 ## Current external dependency
 
-Ordinary same-user process inspection cannot read some host manager/browser
-processes. Existing sudo helpers are explicitly scoped to other artifact roots.
-Do not bypass their policy, exempt inaccessible tasks, or change security settings.
+The installed scoped process inspector passed the current canary at source
+qualification. Both live readers still cache the old driver/configuration hashes.
+The external managing agent must adopt the new immutable single-workspace package
+and both writer/protected runtime configurations using the established deployment
+procedure. No backend binary rebuild or inspector permission expansion is needed
+for this Python/configuration change; any actual reader restart remains solely
+the external manager's action.
 
-Prepared, NOT installed:
-`/mnt/vk-storage/vk-archive-release-20261127/inspector-package-v1`.
-ManifestSHA256 `d94163bfc902e4c1a445e6bfa9f11e096016644f56b1223f8006bbfa89cf5e22`.
-The root-owned metadata-only helper inspects current task/file metadata under
-inode-bound scopes. Requests require exact live owner/custody/nonce. It cannot
-read payload contents or mutate/restart anything. `install_inspector.py` grants
-only its SHA-pinned fixed no-arguments launcher and preserves differing existing
-files. The external managing agent must install it; this workspace lacks that
-root capability. A user question is pending for that installation.
+Private package:
+`/mnt/vk-storage/vk-archive-release-20261127/archive-owner-canary-20261129/manager-canary-v1`.
+`MANIFEST.private.json` SHA256
+`440f3c98e0e6a75d22ce6477ce8a4296d3bdc038b2be1f9e4e9872aeabad59ad`.
+It retains existing reader artifacts, databases, shared dependency roots,
+resource floors, B transport and installed inspector policy. Only the reviewed
+canary may enter archival; recovery remains available for other workspaces.
+Do not edit the currently loaded pinned files or replay an old cutover controller.
 
-`INSPECTOR_MANAGER_HANDOFF.txt` in the private release root was published as
-attachmentf5a55e6b-940f-49c9-8099-6f777d166037. This is one prerequisite, not the final
-spinup/cutover handoff. Package scopes currently cover app/native histories,
-SSD worktrees, this repo's private Git administration and qualification inputs.
-Other repository administration must be explicitly qualified before retirement.
+After manager adoption, reconcile the existing finite operation and its B recovery
+points before reporting cold acceptance. Nightly604d owns the subsequent single
+real message. No production cold receipt or B canary acceptance is claimed yet.
 
 ## Validation and artifacts
 
@@ -88,20 +109,18 @@ These fixtures/builds are not real Desktop B or combined serving acceptance.
 
 ## Next meaningful work
 
-After the scoped helper is installed, test real process visibility under custody.
-Seal a source-pinned candidate plus compatible current-data fallback and current
-private driver/runtime/Nightly configs. Qualify real isolated writer/protected
-readers and B archive/restoration, automatic message revival, ordinary desktop/
-mobile/history/review/settings/queues, failure recovery and resource/performance.
-Retain current SQL/native/config/frontend/shared dependency recovery. Never
-restore old SQL over newer writes. Finish CI/staging and one unambiguous executable
-external-manager spinup/cutover handoff. No production restart/cutover here.
+For this bounded assignment, obtain the external manager's adoption receipt,
+recheck current reader/source pins and one canary operation, then validate the
+actual Desktop B Git/attachments/workspace and current SQL recovery before
+reporting cold acceptance to Nightly604d. Leave the one real revival message to
+604d. Do not take over the parent qualification goal, scheduler or other archive
+workspaces. The wider acceptance requirements remain in the prior handoff.
 
 Accepted finite dedup/catch-up evidence remains in
 `/mnt/vk-storage/vk-log-dedup-20261103-0815/packed-object-qualification-20261124`.
 Packed311 plans/3,639 histories/580 packs are prepared, not livepublished. The old
-sealed dedup-only activation is unarmed and must not be replayed. Production
-archive config is absent and Nightly remains OFF. Preserve current owner/cursor,
+sealed dedup-only activation must not be replayed. Current production has the
+manager-installed archive runtime; this owner did not change Nightly activation. Preserve current owner/cursor,
 pending inputs, selected settings and all backup epochs.
 
 [Prior detailed pickup](deployment-history/20261128-before-runtime-integration/HANDOFF.md).

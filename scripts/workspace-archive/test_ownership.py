@@ -174,3 +174,68 @@ class OwnershipTests(unittest.TestCase):
         self.f.conn.commit()
         with self.assertRaisesRegex(Conflict, 'aliased'):
             self.owner.plan(self.w)
+
+    def register_pool_alias(self):
+        alias = self.root / 'legacy-worktrees'
+        alias.symlink_to(self.worktrees, target_is_directory=True)
+        info = alias.lstat()
+        self.owner.worktree_alias = dict(path=str(alias), target=str(self.worktrees),
+            dev=info.st_dev, ino=info.st_ino, ctime_ns=info.st_ctime_ns)
+        literal = str(alias / self.w)
+        self.f.conn.execute('UPDATE workspaces SET container_ref=? WHERE id=?',
+                            (literal, self.f.wid.bytes))
+        self.f.conn.commit()
+        return alias, literal
+
+    def test_registered_pool_alias_retains_literal_sql_and_git_ownership(self):
+        self.repository()
+        alias, literal = self.register_pool_alias()
+        plan = self.owner.plan(self.w)
+        self.assertEqual(plan['binding']['workspace']['container_ref'], literal)
+        self.assertIn(str(self.container), plan['roots'])
+        self.assertEqual(plan['git'][0]['worktree'], str(self.container / 'repo'))
+        self.owner.validate(self.w, plan, archive=True)
+        self.owner.validate(self.w, plan, archive=False)
+        self.owner.complete_restore(self.w, plan)
+        saved = self.f.conn.execute('SELECT container_ref FROM workspaces WHERE id=?',
+                                   (self.f.wid.bytes,)).fetchone()[0]
+        self.assertEqual(saved, literal)
+        self.assertEqual(self.owner.container_path(alias / 'absent'), self.worktrees / 'absent')
+
+    def test_registered_pool_alias_never_admits_leaf_links_or_traversal(self):
+        alias, _ = self.register_pool_alias()
+        leaf = self.worktrees / 'leaf'
+        leaf.symlink_to(self.container, target_is_directory=True)
+        for path in (alias / 'leaf', alias / '..' / self.w):
+            with self.subTest(path=str(path)), self.assertRaises(Conflict):
+                self.owner.container_path(path)
+        unregistered = self.root / 'other-alias'
+        unregistered.symlink_to(self.worktrees, target_is_directory=True)
+        with self.assertRaises(Conflict):
+            self.owner.container_path(unregistered / self.w)
+        self.f.conn.execute('UPDATE workspaces SET container_ref=? WHERE id=?',
+                            (str(alias), self.f.wid.bytes))
+        self.f.conn.commit()
+        with self.assertRaisesRegex(Conflict, 'outside'):
+            self.owner.plan(self.w)
+
+    def test_replaced_or_retargeted_pool_alias_invalidates_existing_plan(self):
+        alias, _ = self.register_pool_alias()
+        plan = self.owner.plan(self.w)
+        alias.rename(self.root / 'old-link')
+        alias.symlink_to(self.worktrees, target_is_directory=True)
+        with self.assertRaisesRegex(Conflict, 'alias changed'):
+            self.owner.validate(self.w, plan, archive=True)
+        alias.unlink()
+        alias.symlink_to(self.native, target_is_directory=True)
+        with self.assertRaisesRegex(Conflict, 'alias changed'):
+            self.owner.validate(self.w, plan, archive=False)
+
+    def test_alias_and_canonical_workspace_owners_still_conflict(self):
+        self.register_pool_alias()
+        other = uuid.uuid4()
+        self.f.conn.execute("INSERT INTO workspaces(id,archived,pinned,container_ref,branch,worktree_deleted) VALUES(?,1,0,?,'other',0)",
+                            (other.bytes, str(self.container)))
+        self.f.conn.commit()
+        with self.assertRaisesRegex(Conflict, 'shared_worktree|overlaps'):
+            self.owner.plan(self.w)

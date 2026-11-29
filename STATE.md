@@ -8,18 +8,22 @@ satisfy that goal. [Scope](VK_DEDUP_TAKEOVER.md),
 
 ## Live state
 
-Production remains unchanged. On November28 the writer service
-`vibe-kanban-native-review-20261015.service` remained active at PID70372,
-invocation81dd8bb21f894aa1bd286f8f0029b770. The protected reader service
-`vk-chat-history-readonly-20261010.service` remained active with wrapperPID2573723,
-invocation9c0b08030aa445318309e41dff070786. These observations are historical;
-reconcile actual identities again before any deployment. Public frontend remains
-`/mnt/vk-storage/vk-codex-menu-20261120/release/paired/candidate`.
+The external manager performed the combined cutover on November28, using source
+57a0134e. November29 archive-owner reconciliation verified the actual writer
+PID2844973 and protected reader PID2846709, current configuration and installed
+process inspector. These are observations, not reusable dispatch identities.
 
-Production archive configuration and the new process inspector are absent.
-No live migration, archival retirement, schedule activation or restart occurred.
-Nightly remains OFF. Backend spinup/cutover belongs to the external managing agent.
-Preserve pending inputs, selected settings, backup epochs and other owners.
+The production driver still lacks the registered legacy worktree pool alias.
+The selected Nightly canary has no physical state or cold generation. Its repaired
+ownership plan passed current nonblocking custody and process clearance and still
+matches the prequalified workspace/Git/session. A source-pinned single-workspace
+manager package is prepared, not installed; see [pickup](HANDOFF.md).
+
+Nightly604d retains backup consolidation and its single real-message proof.
+This archive-owner turn performed no production mutation, restart or scheduler
+change. External manager adoption of the two cached role bindings remains needed
+before a production cold receipt can exist. Preserve current data, pending inputs,
+selected settings, backup epochs and other owners.
 
 ## Candidate source and evidence
 
@@ -28,7 +32,8 @@ retained messages/settings, one reserved execution, kernel custody, native/Git/
 attachment ownership, lossless movement/revival and both history reader paths.
 The finite driver now checks the actual serving pair, source/config bindings,
 resources and privileged process-clearance receipts before physical changes.
-A root-owned metadata-only inspector package is prepared but not installed.
+The root-owned metadata-only inspector is installed and passed current scoped
+canary process clearance.
 
 The maintained Nightly owner is contained at `scripts/nightly-owner/`, with
 upstream d419d85f4 provenance. Its ordinary service, current-map acceptance and
@@ -48,8 +53,8 @@ reviewed archive/staging differences. Do not replace this with a blanket allowli
 
 ## Remaining qualification
 
-Install and exercise the scoped inspector through the external manager; qualify
-real paired readers, automatic archival/message revival, actual Desktop B and
+Adopt the scoped alias/canary configuration through the external manager; qualify
+automatic archival/message revival, actual Desktop B and
 current SQL/software/frontend recovery, compatible current-data fallback,
 ordinary UI/queues/settings, resources/performance and Nightly current-map cycle.
 Then finish CI/staging and the executable combined handoff. No complete qualified

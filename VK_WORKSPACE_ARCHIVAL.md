@@ -281,3 +281,25 @@ backend restart or Nightly activation occurred. The early November27 SSD readbac
 of 2,910,162,944B predates concurrent cleanup and this build; it is not current
 capacity. Recheck resource admission; never
 weaken the reserve or remove required recovery evidence to pass admission.
+
+## Registered worktree pool aliases and bounded production canaries
+
+A legacy SQL worktree path may use one explicitly configured `worktree_alias`.
+The driver verifies the link's exact device, inode, change time, owner and target
+before resolving the canonical pool child. SQL keeps the original registered
+path. Arbitrary aliases, leaf symlinks, traversal, changed links and overlapping
+owners still prevent retirement. Both archive ownership and Nightly cold-reference
+validation use the same registered alias mapping.
+
+An optional source-pinned `archive_workspace_ids` configuration restricts new
+archive operations to the exact nonempty UUID list. A scoped canary rejects other
+workspaces before taking custody or constructing backup owners. Existing `ensure`
+restoration stays available for every generation and retained input. Omitting the
+field preserves the existing deployment contract; widening the list is a separate
+owner deployment decision.
+
+The serving writer and protected reader cache their role configuration. The alias
+repair or changed scope therefore requires the external manager to adopt the
+new pinned driver/configuration through the established paired-reader deployment
+procedure. Editing live pinned files is not a reload mechanism. Source tests and
+read-only ownership qualification do not establish a production cold receipt.

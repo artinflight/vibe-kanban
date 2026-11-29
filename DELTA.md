@@ -3768,3 +3768,16 @@ pending-revival backup coverage. Preserved exact shipped frontend features via
 three-way reconciliation; 1,327-input gate passes. Prepared root inspector
 package for external manager without installation/restart. Combined cutover
 qualification is still open; see HANDOFF.
+
+## 2026-11-29 — bounded archive-owner canary preparation
+
+Nightly604d retained parent/scheduler ownership. Reconciled the manager-deployed
+reader pair and current archive request; the production driver still rejects the
+registered legacy worktree pool alias. Integrated Nightly's existing reviewed
+alias mapping, preserving literal SQL paths, and added a source-pinned canary
+workspace scope that leaves recovery available. Current installed process
+inspection passed; workspace/Git/session still match the prequalified record.
+The manager adoption package and private canary evidence are retained under
+`/mnt/vk-storage/vk-archive-release-20261127/archive-owner-canary-20261129`.
+No production cold generation, message dispatch, restart or scheduler change
+was performed. Manager adoption of cached role bindings remains external.

@@ -1,4 +1,5 @@
 pub mod admission;
+pub mod agent_budget;
 pub mod analytics;
 pub mod approvals;
 pub mod auth;

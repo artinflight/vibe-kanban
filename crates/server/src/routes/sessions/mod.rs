@@ -198,6 +198,29 @@ pub async fn follow_up(
             QueueStatus::Restoring { revival },
         )));
     }
+    // A held send must not take foreground priority from another worker,
+    // reset Git, or clear a draft. Admission checks the final routed action again.
+    let mode = if payload.executor_config.executor == executors::executors::BaseCodingAgent::Codex
+        && payload.prompt.starts_with("/goal-stage ")
+        && payload.retry_process_id.is_none()
+    {
+        "stage"
+    } else if payload.retry_process_id.is_some()
+        || payload
+            .prompt
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("/goal")
+        || services::services::original_worker::in_dispatch()
+        || services::services::provider_admission::in_dispatch()
+    {
+        "automatic"
+    } else {
+        "ordinary"
+    };
+    services::services::agent_budget::check(&deployment.db().pool, session.id, mode, None)
+        .await
+        .map_err(|e| ApiError::Conflict(e.to_string()))?;
     let _archive_custody = archive::runtime::readable(&deployment.db().pool, session.workspace_id)
         .await
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
@@ -325,8 +348,11 @@ pub(crate) async fn follow_up_admitted<D: Deployment>(
     // still receive all recovered instructions below.
     let native_command = payload.executor_config.executor
         == executors::executors::BaseCodingAgent::Codex
-        && executors::executors::codex::slash_commands::CodexSlashCommand::parse(&payload.prompt)
-            .is_some();
+        && (payload.prompt.starts_with("/goal-stage ")
+            || executors::executors::codex::slash_commands::CodexSlashCommand::parse(
+                &payload.prompt,
+            )
+            .is_some());
     let prompt = if native_command {
         payload.prompt.clone()
     } else {

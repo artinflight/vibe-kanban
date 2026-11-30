@@ -107,3 +107,7 @@ pending inputs, selected settings and all backup epochs.
 [Prior detailed pickup](deployment-history/20261128-before-runtime-integration/HANDOFF.md).
 
 [Full historical archive](HANDOFF_HISTORY_20261017.md).
+
+## Autonomous project-budget feature branch, 2026-11-30
+
+This branch adds CU project admission before ordinary foreground takeover, on the resolved execution action and before native grant issue/renewal. Service-owned VK_AGENT_BUDGET_HELPER and VK_AGENT_BUDGET_POLICY enable the gate. Preserve the persistent enrollment marker, private policy/ledger and existing native controller identity across restarts. The /goal-stage command stages a new paused objective for the existing first-run enrollment flow. The four-Lab allocation and release evidence are documented in CodexUsage docs/autonomous-agent-budgets.md. Production writer/reader qualification and operator activation remain pending. No shared backend restart was performed.

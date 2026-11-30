@@ -1858,6 +1858,52 @@ pub trait ContainerService: Send + Sync {
         super::original_worker::restore_raw_action(&mut resolved_action, executor_action)
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
         let executor_action = &resolved_action;
+        let (budget_mode, grant) = match executor_action.typ() {
+            ExecutorActionType::CodingAgentFollowUpRequest(req) if req.capacity.is_some() => {
+                let cap = req.capacity.as_ref().unwrap();
+                let id = Uuid::parse_str(&cap.id).map_err(|e| ContainerError::Other(anyhow!(e)))?;
+                ("start", Some((id, 0, cap.expires_at_ms)))
+            }
+            ExecutorActionType::CodingAgentInitialRequest(req)
+                if req.base_executor() == BaseCodingAgent::Codex
+                    && req.prompt.starts_with("/goal-stage ") =>
+            {
+                ("stage", None)
+            }
+            _ if super::original_worker::in_dispatch()
+                || super::provider_admission::in_dispatch()
+                || super::storage_admission::candidate_execution_id().is_some() =>
+            {
+                ("automatic", None)
+            }
+            ExecutorActionType::CodingAgentInitialRequest(req)
+                if req
+                    .prompt
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("/goal") =>
+            {
+                ("automatic", None)
+            }
+            ExecutorActionType::CodingAgentFollowUpRequest(req)
+                if req
+                    .prompt
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("/goal") =>
+            {
+                ("automatic", None)
+            }
+            ExecutorActionType::ReviewRequest(_) => ("review", None),
+            ExecutorActionType::ScriptRequest(_) => ("script", None),
+            _ => ("ordinary", None),
+        };
+        super::agent_budget::check(&self.db().pool, session.id, budget_mode, grant)
+            .await.map_err(|e| ContainerError::ReadinessBlocked(serde_json::json!({
+                "version":2,"readiness_version":1,"state":"blocked","workspace":workspace.id,
+                "code":"project_budget_held","reason":e.to_string(),"action":"await_authorized_capacity",
+                "provider_started":false
+            })))?;
         let fixed_execution =
             super::fixed_baseline::reserve_current(&self.db().pool, executor_action)
                 .await

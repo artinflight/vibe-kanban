@@ -346,7 +346,7 @@ async fn start(
             &deployment.db().pool,
             session.id,
             "preview",
-            Some((input.grant_id, 0, input.expires_at_ms)),
+            Some((input.grant_id, 0, input.expires_at_ms, &input.allocation_id)),
         )
         .await
         .map_err(|e| ApiError::Conflict(format!("Budget preflight: {e}")))?;
@@ -428,7 +428,12 @@ async fn renew(
         &deployment.db().pool,
         input.session_id,
         "renew",
-        Some((input.grant_id, next, input.expires_at_ms)),
+        Some((
+            input.grant_id,
+            next,
+            input.expires_at_ms,
+            &input.allocation_id,
+        )),
     )
     .await
     .map_err(conflict)?;

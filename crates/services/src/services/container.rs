@@ -1862,7 +1862,10 @@ pub trait ContainerService: Send + Sync {
             ExecutorActionType::CodingAgentFollowUpRequest(req) if req.capacity.is_some() => {
                 let cap = req.capacity.as_ref().unwrap();
                 let id = Uuid::parse_str(&cap.id).map_err(|e| ContainerError::Other(anyhow!(e)))?;
-                ("start", Some((id, 0, cap.expires_at_ms)))
+                (
+                    "start",
+                    Some((id, 0, cap.expires_at_ms, cap.allocation_id.as_str())),
+                )
             }
             ExecutorActionType::CodingAgentInitialRequest(req)
                 if req.base_executor() == BaseCodingAgent::Codex

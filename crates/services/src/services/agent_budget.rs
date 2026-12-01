@@ -7,11 +7,27 @@ mod enrollment;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+// CU issues daily allocations as account:codex:weekly-reset:day-opening:generation.
+// Other modes (including operator weekly runs) have separate identifiers.
+fn daily_allocation(allocation: &str) -> bool {
+    let Some((account, period)) = allocation.rsplit_once(":codex:") else {
+        return false;
+    };
+    let mut fields = period.split(':');
+    !account.is_empty()
+        && (0..3).all(|_| {
+            fields.next().is_some_and(|v| {
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) && v.parse::<u64>().is_ok()
+            })
+        })
+        && fields.next().is_none()
+}
+
 pub async fn check(
     pool: &SqlitePool,
     session: Uuid,
     mode: &str,
-    grant: Option<(Uuid, u64, u64)>,
+    grant: Option<(Uuid, u64, u64, &str)>,
 ) -> io::Result<()> {
     let (helper, policy) = match (
         std::env::var_os("VK_AGENT_BUDGET_HELPER"),
@@ -45,10 +61,16 @@ pub async fn check(
         .args(["-I", "-B"])
         .arg(helper)
         .arg(policy)
-        .arg(mode)
+        .arg(
+            if grant.is_some_and(|(_, _, _, allocation)| daily_allocation(allocation)) {
+                format!("daily-{mode}")
+            } else {
+                mode.to_owned()
+            },
+        )
         .arg(session.to_string());
     let (id, seq, expires) = grant
-        .map(|(id, s, e)| (id.to_string(), s, e))
+        .map(|(id, s, e, _)| (id.to_string(), s, e))
         .unwrap_or_default();
     cmd.arg(id).arg(seq.to_string()).arg(expires.to_string());
     for project in identities.into_iter().flatten() {
@@ -68,5 +90,27 @@ pub async fn check(
             "Project budget held: {}",
             reason.trim().chars().take(160).collect::<String>()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::daily_allocation;
+
+    #[test]
+    fn recognizes_only_cu_daily_allocations() {
+        assert!(daily_allocation(
+            "test-account:codex:1800000000000:1799990000000:0"
+        ));
+        for other in [
+            "weekly:abcd",
+            "credit:abcd",
+            "",
+            "acct:codex:1:2",
+            "acct:codex:1:x:0",
+            "acct:codex:1:2:3:4",
+        ] {
+            assert!(!daily_allocation(other));
+        }
     }
 }

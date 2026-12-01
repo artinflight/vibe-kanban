@@ -1638,6 +1638,7 @@ impl Codex {
             .get("VK_EXECUTION_PROCESS_ID")
             .and_then(|value| Uuid::parse_str(value).ok());
         let cancel_for_task = cancel.clone();
+        let staging_paused_goal = env.staging_paused_goal;
         let capacity_for_task = effective_env.capacity.clone();
         let original_worker_guard = env.original_worker.clone();
 
@@ -1668,7 +1669,7 @@ impl Codex {
                 cancel_for_task,
             );
             client.connect(rpc_peer);
-            if let Some(execution_process_id) = execution_process_id {
+            if !staging_paused_goal && let Some(execution_process_id) = execution_process_id {
                 AppServerClient::register_active_execution(execution_process_id, &client);
             }
 

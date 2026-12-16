@@ -260,10 +260,24 @@ pub(crate) async fn follow_up_admitted<D: Deployment>(
 
     tracing::info!("{:?}", workspace);
 
-    deployment
+    let prepared_container_ref = deployment
         .container()
         .ensure_container_exists(&workspace)
         .await?;
+
+    // Preparation may migrate the checkout and update container_ref. Admit
+    // against the prepared workspace, not the pre-migration snapshot.
+    let prepared_workspace = Workspace::find_by_id(pool, workspace.id)
+        .await?
+        .ok_or_else(|| ApiError::Conflict("Workspace disappeared during preparation".into()))?;
+    if prepared_workspace.branch != workspace.branch
+        || prepared_workspace.container_ref.as_deref() != Some(prepared_container_ref.as_str())
+    {
+        return Err(ApiError::Conflict(
+            "Workspace changed during preparation; refresh and retry".into(),
+        ));
+    }
+    let workspace = prepared_workspace;
 
     let executor_profile_id = payload.executor_config.profile_id();
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Private Vibe process attribution socket
+
+[Socket]
+ListenStream=%t/vk-followup-observer/check.sock
+DirectoryMode=0700
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

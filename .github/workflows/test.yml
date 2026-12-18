@@ -566,8 +566,10 @@ jobs:
           python3 -B -m unittest discover -s scripts/watcher-events/tests -v
           cargo nextest run --workspace --exclude vibe-kanban-tauri --run-ignored all --no-fail-fast --success-output immediate -E 'test(native_modular_watchers_decimal_disks_and_hot_second_connection)'
 
-      - name: Test explicit Dot steering connector
-        run: python3 -B -m unittest discover -s scripts/dot-connector -p 'test_*.py' -v
+      - name: Test Dot steering and ordinary existing-chat delivery
+        run: |
+          python3 -B -m unittest discover -s scripts/dot-connector -p 'test_*.py' -v
+          python3 -B -m unittest discover -s scripts/dot-connector/followup-recovery -p 'test_*.py' -v
 
       - name: Exercise automatic checkpoint and input persistence with scheduling enabled
         if: ${{ !cancelled() }}

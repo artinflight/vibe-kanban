@@ -1,0 +1,97 @@
+# Ordinary follow-up delivery on Green
+
+## Release contract
+
+This directory owns the saved-selection CODEX follow-up overlay loaded by
+the Dot adapter. The adapter and user services live outside the Git checkout.
+The integration pin in `release.py` covers the adapter that imports
+`followup_dispatch` for `run_session_prompt` without overrides. Other launch
+modes retain their existing handlers. Keep the separate native Git observer
+change in the next backend build. The server embeds `scripts/preservation/turn_git.py`
+through Rust `include_str!`. Replacing that file on disk cannot update a
+running writer.
+
+The connector prepares one existing chat, reserves by session, digest and
+request UUID, and sends through the ordinary idle-only Vibe route. Never resend
+an uncertain request. Read back its reservation and execution before taking
+further action. Native spawn clears a composer draft. The connector checks for
+edits before submission and restores a missing draft after confirmed launch
+using create-only scratch semantics. A newer edit wins. Check the draft if the
+receipt reports uncertainty. A concurrent change after the last preflight
+cannot be made atomic with launch from outside the server.
+
+## Admission and preservation
+
+* The provider target combines child jobs, host path users, real queues,
+  unconsumed inputs and checkpoint eligibility. Check actual queue and native
+  ownership independently. An idle integrated terminal requires a sleeping
+  bare shell with the correct parent, service, database, foreground group,
+  PTY master, descriptors and no children. Other users of the path hold.
+* An ordinary message does not grant handoff, reset, cleanup, publication or
+  checkpoint rights. In the three known historical capture failure cases,
+  require matching native execution, session, repo inventory, timely before
+  and after HEAD records and locally present commit objects. Check stopped
+  writer groups and matching API/DB observation states even for retained input.
+  Keep failed observations and original inputs unchanged. Pending, unrecognised
+  or unverifiable evidence holds. No original observation is synthesized.
+* Only a verified HEAD mismatch can request the local branch verifier. It
+  checks sole native ownership, the exact successful turn and switch interval,
+  clean registered worktree and backlink, both tips and competing owners.
+  A same-tip switch also requires the worktree checkout reflog. It uses
+  exclusive custody and a conditional single-field transaction. No branch is
+  created, reset, checked out, deleted or force-moved. Recheck shared custody,
+  native preparation, saved selection and queues before reserving.
+* The branch verifier watches the next completed turn only for sessions that
+  already proved a move. A first switch in another chat needs a normal Dot
+  preflight before the native UI benefits from that correction. Unsupported
+  changes or a disputed owner require review. A held request never launches.
+* `vk-followup-observer.socket` activates a same-user reader. Its only inputs
+  are an ID and the expected terminal flag. It derives paths from Green,
+  includes physical alias destinations and returns digests. Dot retains its
+  read-only system namespace. Only the verifier needs the private database
+  directory for the conditional update. Both use the existing archive locks.
+
+## Rollout and verification
+
+Use a reviewed clean checkout on the mounted SSD. Keep the existing connector
+service, adapter, receipt store, private config and access controls. The release
+tool upgrades the existing installation only. For each release, including a
+backend data cutover, verify the Green database symlink, custody directory,
+capacity controller, serving/pool mapping and service names against the
+active deployment. The tool renders the writable database directory from the
+current Green pointer and refuses an unrelated adapter or changed baseline.
+
+```sh
+cd scripts/dot-connector/followup-recovery
+python3 -B -m unittest discover -s . -p 'test_*.py'
+python3 -B release.py plan
+```
+
+Review changed names and record the exact current fingerprint. At a quiet
+connector boundary, with no in-flight dispatch, use that fingerprint once.
+
+```sh
+python3 -B release.py install --expect "$REVIEWED_CURRENT"
+python3 -B release.py verify
+systemd-analyze --user verify vk-followup-binding.service vk-followup-observer.socket vk-followup-observer@.service
+systemctl --user daemon-reload
+systemctl --user restart vk-followup-binding.service
+systemctl --user restart vibe-dot-connector.service
+systemctl --user is-active vk-followup-binding.service vk-followup-observer.socket vibe-dot-connector.service
+```
+
+The binding service must remain enabled. A service restart here applies to
+the connector and its independent verifier only. Verify the running Vibe PID
+and launch time are unchanged. Confirm live history and receipt readback,
+an idle existing chat, native composer delivery and conflict refusal. Never
+replay a failed real request for validation. Run `release.py verify` again
+after any adapter, connector or backend rollout. A new adapter must be
+reviewed and pinned against the same behavior before release.
+
+Rollback at a quiet boundary uses the private SSD directory created by
+`release.py` for this revision and previous fingerprint. Check current files
+against the installed fingerprint and the backup against the previous one.
+Restore the exact old modules and unit definitions together, reload only
+these services, and reconcile any uncertain receipt. Keep current chats,
+branch records, original obligations, drafts, receipt DB and registry.
+Never transplant old workspace state from the rollback directory.

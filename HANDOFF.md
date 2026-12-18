@@ -1,3 +1,12 @@
+# Existing chat release handoff
+
+Use [the overlay runbook](scripts/dot-connector/followup-recovery/README.md)
+to verify the adapter pin, planned file hashes and post-install identity.
+Only reload an idle connector and its binding verifier. Keep the current
+writer running. Its embedded original-capture helper changes only with a
+qualified backend cutover. Review historical failures separately, preserving
+the recorded original commits and all pending input.
+
 # Pickup: finish real qualification, then hand off to the external manager
 
 **Not cutover-ready.** Authoritative goal: complete the combined dedup/packed-reader/

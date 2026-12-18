@@ -3768,3 +3768,12 @@ pending-revival backup coverage. Preserved exact shipped frontend features via
 three-way reconciliation; 1,327-input gate passes. Prepared root inspector
 package for external manager without installation/restart. Combined cutover
 qualification is still open; see HANDOFF.
+
+## Existing-chat delivery and Git original capture
+
+Added a source-controlled, fingerprint-checked Green connector overlay with
+ordinary-send receipt, terminal, ownership and retained-original checks.
+Covered successive worktree changes and failed historical observations.
+The embedded writer change keeps Git publication and historical uncertainty
+gated while capturing new original commits on a verified linked checkout.
+See the connector release guide for the separate activation boundaries.

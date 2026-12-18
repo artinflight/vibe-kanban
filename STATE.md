@@ -6,6 +6,11 @@ A failed terminal observation can remain a publication and handoff hold
 without implying an active agent. Recheck native owner, retained original
 objects, terminal writer and actual queue evidence before dispatch.
 
+Vibe's existing-chat composer prepares Green checkouts through native Git
+status before sending and rechecks session identity and the real queue.
+The frontend can be published independently. Keep the paired release
+and its delivery tests in subsequent builds.
+
 The next writer build preserves the physical archive path when the configured
 workspace parent is an alias of that same directory. This keeps the exact
 owner check stable during native Send. The build also pins the native source repository during

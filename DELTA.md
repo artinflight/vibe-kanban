@@ -3783,3 +3783,12 @@ native ownership refusal. Preserve the physical registration for the same
 directory under a serving parent alias. Cover repeated preparation, distinct
 folders and redirected leaves. The connector checks both writer versions.
 Native preparation and the embedded helper remain pending writer rollout.
+
+## Native browser delivery after path maintenance
+
+The old public browser already retried a confirmed no-launch ownership
+rejection. An earlier browser interception masked its second request.
+Prepare the checkout through native Git status before Send, verify the
+same session and tips on a bounded retry and retain the original request
+identity. Exercise draft retention and busy or queued refusal. The frontend
+release is independent of the compiled writer and Git observation helper.

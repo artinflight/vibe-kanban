@@ -72,6 +72,40 @@ branch move. Test a genuinely conflicting owner separately. Keep the timer
 and archive protections enabled. A browser cannot hold the writer's custody
 lock across preparation and Send.
 
+## Native browser Send without a writer change
+
+The previous public UI retried one confirmed ownership rejection. That retry
+was missing from the integration branch. It could also leave the initial
+refusal as an additional received input. Blocking a second HTTP request in
+a browser test hides the published client's retry logic.
+
+The existing-chat composer now binds the workspace and host to the send.
+For an active Green registration it uses the normal Git status API to run
+writer-owned checkout preparation before a prompt reaches the server.
+It checks the workspace, task, branch, native session, last turn and
+composer queue around this call. A queued provider target alone can reflect
+retained originals. Keep them intact. A real running turn, queue, Git
+conflict, changed owner or unavailable Git tip stops submission.
+
+Path maintenance can still take place between two HTTP requests. Only
+the exact pre-launch ownership rejection for this workspace permits one
+more attempt with the same body, host and request UUID. The native owner,
+prepared path and repository tips must match again. Never replay a
+timeout or uncertain write. Archive revival and explicit retry/reset keep
+their original endpoints and options. Existing Git preservation failures
+and publication permissions remain unchanged.
+
+For every frontend release preserve the live source manifest, including
+`useSessionSend.ts`, `api.ts` and `followUpDelivery.ts`. Run
+`node --experimental-strip-types --test packages/web-core/src/shared/lib/followUpDelivery.test.ts`.
+Use a paired frontend and a verified rollback per `VK_WORKFLOW.md`.
+Test the published composer after path maintenance with an empty draft
+and no active owner. Do not call editor preparation or Dot before Send.
+Observe the browser's request sequence without suppressing its retry.
+Verify one matching completed turn, one reply and the original pending
+inputs. Repeat after the next maintenance cycle. The separate compiled
+writer changes are unnecessary for this browser release.
+
 ## Rollout and verification
 
 Use a reviewed clean checkout on the mounted SSD. Keep the existing connector

@@ -342,6 +342,9 @@ jobs:
       - name: Check issue creation persistence, local assignments and workspace pagination
         run: node --experimental-strip-types --test packages/web-core/src/shared/lib/issueCreation.test.ts packages/web-core/src/pages/workspaces/workspaceAssignmentFilter.test.ts packages/web-core/src/pages/workspaces/workspaceSidebarPagination.test.ts
 
+      - name: Verify native follow-up preparation and one-shot delivery
+        run: node --experimental-strip-types --test packages/web-core/src/shared/lib/followUpDelivery.test.ts
+
       - name: Check actual issue panel Close/reopen races
         env:
           VK_TEST_OUTPUT: ${{ runner.temp }}/kanban-issue-panel-tests

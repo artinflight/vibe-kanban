@@ -3,10 +3,10 @@
 Use [the overlay runbook](scripts/dot-connector/followup-recovery/README.md)
 to verify the adapter pin, planned file hashes and post-install identity.
 Only reload an idle connector and its binding verifier. Keep the current
-writer running. Native path preparation and the embedded Git helper both
-require a qualified backend cutover. Verify direct UI Send after a path
-maintenance tick, with no prior Dot or editor preparation. Review historical failures separately, preserving
-the recorded original commits and all pending input.
+writer running. Use the paired frontend release for direct browser Send.
+Verify it after path maintenance without prior Dot or editor preparation.
+The separate compiled migration and embedded Git helper changes require
+a qualified backend release. Keep all historical observations and inputs.
 
 # Pickup: finish real qualification, then hand off to the external manager
 

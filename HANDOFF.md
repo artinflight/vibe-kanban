@@ -1,3 +1,13 @@
+# Existing chat release handoff
+
+Use [the overlay runbook](scripts/dot-connector/followup-recovery/README.md)
+to verify the adapter pin, planned file hashes and post-install identity.
+Only reload an idle connector and its binding verifier. Keep the current
+writer running. Use the paired frontend release for direct browser Send.
+Verify it after path maintenance without prior Dot or editor preparation.
+The separate compiled migration and embedded Git helper changes require
+a qualified backend release. Keep all historical observations and inputs.
+
 # Pickup: finish real qualification, then hand off to the external manager
 
 **Not cutover-ready.** Authoritative goal: complete the combined dedup/packed-reader/

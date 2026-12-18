@@ -3768,3 +3768,34 @@ pending-revival backup coverage. Preserved exact shipped frontend features via
 three-way reconciliation; 1,327-input gate passes. Prepared root inspector
 package for external manager without installation/restart. Combined cutover
 qualification is still open; see HANDOFF.
+
+## Existing-chat delivery and Git original capture
+
+Added a source-controlled, fingerprint-checked Green connector overlay with
+ordinary-send receipt, terminal, ownership and retained-original checks.
+Covered successive worktree changes and failed historical observations.
+The embedded writer change keeps Git publication and historical uncertainty
+gated while capturing new original commits on a verified linked checkout.
+See the connector release guide for the separate activation boundaries.
+
+Direct browser testing after a path maintenance tick exposed an independent
+native ownership refusal. Preserve the physical registration for the same
+directory under a serving parent alias. Cover repeated preparation, distinct
+folders and redirected leaves. The connector checks both writer versions.
+Native preparation and the embedded helper remain pending writer rollout.
+
+## Native browser delivery after path maintenance
+
+The old public browser already retried a confirmed no-launch ownership
+rejection. An earlier browser interception masked its second request.
+Prepare the checkout through native Git status before Send, verify the
+same session and tips on a bounded retry and retain the original request
+identity. Exercise draft retention and busy or queued refusal. The frontend
+release is independent of the compiled writer and Git observation helper.
+
+## Successful local follow-ups and composer cleanup
+
+A browser check confirmed a single HTTP 200 and persisted answer followed
+by a second deletion of the draft the server had consumed. Limit client
+cleanup to client-owned keys. The saved messages picker and active-turn
+queue paths keep their existing behavior.

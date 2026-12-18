@@ -1,3 +1,13 @@
+# Ordinary follow-ups on existing chats
+
+Scope is the saved-selection connector preflight, automatic reconciliation
+of proven checkout transitions and native interactive original capture
+and path preparation. The browser delivery change ships separately through
+the installed frontend pointer and does not require a writer release.
+Use the operator fork's staging branch. Protect all original observations,
+active sessions, retained inputs, drafts, queues, publication and capacity
+controls. No writer restart, history rewrite, prompt replay or workspace reset.
+
 # Combined archive/revival cutover preparation
 
 Finish the full dedup/packed-reader/archive/revival/Nightly release so the

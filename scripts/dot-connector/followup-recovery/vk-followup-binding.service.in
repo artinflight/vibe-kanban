@@ -1,0 +1,25 @@
+[Unit]
+Description=Verify completed Vibe checkout transitions for ordinary follow-ups
+Requires=vk-followup-observer.socket
+After=vk-followup-observer.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B -E -s /home/mcp/code/vibe-dot-connector/followup_binding.py
+UMask=0077
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=vk-followup-binding
+RuntimeDirectoryMode=0700
+StateDirectory=vk-followup-binding
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=@GREEN_DATABASE_DIRECTORY@
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=default.target

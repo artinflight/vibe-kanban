@@ -112,6 +112,8 @@ import type {
 } from 'shared/remote-types';
 import type { WorkspaceWithSession } from '@/shared/types/attempt';
 import { createWorkspaceWithSession } from '@/shared/types/attempt';
+import { getCurrentHostId } from '@/shared/providers/HostIdProvider';
+import { deliverFollowUp } from './followUpDelivery';
 import { resolveHostRequestScope } from '@/shared/lib/hostRequestScope';
 import { makeRequest as makeRemoteRequest } from '@/shared/lib/remoteApi';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
@@ -392,17 +394,29 @@ export const sessionsApi = {
 
   followUp: async (
     sessionId: string,
-    data: CreateFollowUpAttempt
+    data: CreateFollowUpAttempt,
+    workspaceId?: string
   ): Promise<ExecutionProcess> => {
     const body = JSON.stringify(data);
+    const hostId = getCurrentHostId();
+    const ordinary =
+      !data.retry_process_id &&
+      !data.perform_git_reset &&
+      !data.force_when_dirty;
     return withRevivalIdentity(sessionId, body, async (request) => {
-      const response = await makeRequest(
-        `/api/sessions/${sessionId}/follow-up`,
-        {
-          method: 'POST',
-          headers: { 'Idempotency-Key': request },
-          body,
-        }
+      const response = await deliverFollowUp(
+        sessionId,
+        ordinary ? workspaceId : undefined,
+        async <T>(path: string) =>
+          handleApiResponse<T>(
+            await makeScopedRequest(path, hostId, { cache: 'no-store' })
+          ),
+        () =>
+          makeScopedRequest(`/api/sessions/${sessionId}/follow-up`, hostId, {
+            method: 'POST',
+            headers: { 'Idempotency-Key': request },
+            body,
+          })
       );
       return handleApiResponse<ExecutionProcess, QueueStatus>(response);
     });

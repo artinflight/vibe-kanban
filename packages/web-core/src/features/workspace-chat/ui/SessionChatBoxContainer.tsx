@@ -13,6 +13,7 @@ import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
@@ -327,6 +328,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     return isNewSessionMode ? workspaceId : sessionId;
   }, [pendingApproval?.approvalId, isNewSessionMode, workspaceId, sessionId]);
 
+  // Native spawn consumes the existing session's scratch. Deleting it
+  // again can fail or remove a newer edit. Queue and restore keep it
+  // until delivery. New-chat, approval and remote drafts are separate.
+  const clientOwnsDraft =
+    useAppRuntime() === 'remote' || isNewSessionMode || scratchId !== sessionId;
   const executorConfigPersistenceKey = useMemo(
     () => (isNewSessionMode ? workspaceId : sessionId),
     [isNewSessionMode, sessionId, workspaceId]
@@ -591,16 +597,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           cancelDebouncedSave();
           setLocalMessage('');
           clearUploadedAttachments();
-          await clearDraft();
-          if (isNewSessionMode) {
-            if (!isSlashCommand) {
-              reviewContext?.clearComments();
-            }
-          } else {
-            if (!isSlashCommand) {
-              reviewContext?.clearComments();
-            }
-          }
+          if (clientOwnsDraft) await clearDraft();
+          if (!isSlashCommand) reviewContext?.clearComments();
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
               onScrollToBottom('auto');
@@ -619,7 +617,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       setLocalMessage,
       clearUploadedAttachments,
       clearUploadError,
-      isNewSessionMode,
+      clientOwnsDraft,
       clearDraft,
       reviewContext,
     ]

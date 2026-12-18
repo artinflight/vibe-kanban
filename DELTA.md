@@ -3792,3 +3792,10 @@ Prepare the checkout through native Git status before Send, verify the
 same session and tips on a bounded retry and retain the original request
 identity. Exercise draft retention and busy or queued refusal. The frontend
 release is independent of the compiled writer and Git observation helper.
+
+## Successful local follow-ups and composer cleanup
+
+A browser check confirmed a single HTTP 200 and persisted answer followed
+by a second deletion of the draft the server had consumed. Limit client
+cleanup to client-owned keys. The saved messages picker and active-turn
+queue paths keep their existing behavior.

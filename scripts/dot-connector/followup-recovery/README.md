@@ -95,6 +95,13 @@ timeout or uncertain write. Archive revival and explicit retry/reset keep
 their original endpoints and options. Existing Git preservation failures
 and publication permissions remain unchanged.
 
+The local writer consumes an existing session draft on a successful spawn.
+The browser must not issue another deletion for that key. It could remove
+a newer draft, and a missing key causes an error after the message starts.
+Queued and restoring requests keep their draft until delivery. New-session,
+approval and remote drafts retain client cleanup. During browser checks,
+record the HTTP result and the absence of a second draft DELETE on success.
+
 For every frontend release preserve the live source manifest, including
 `useSessionSend.ts`, `api.ts` and `followUpDelivery.ts`. Run
 `node --experimental-strip-types --test packages/web-core/src/shared/lib/followUpDelivery.test.ts`.

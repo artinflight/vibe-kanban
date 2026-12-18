@@ -247,13 +247,19 @@ def prepared(api, sid, config):
             if alias:
                 from followup_binding import check_alias_owner
                 check_alias_owner(workspace, repos, before[4])
+            prepared_editor = editor
             if workspace['container_ref'] != serving or alias:
-                result = read(api, path + '/integration/editor/path')
-                require(result['workspace_path'] == editor, 'Unexpected prepared checkout')
+                prepared_editor = read(api, path + '/integration/editor/path')['workspace_path']
             current = read(api, path)
-            require(current['id'] == wid and current['container_ref'] == serving
+            # Legacy writers replace the physical registration with the serving
+            # alias. New writers keep the original physical workspace. Prove
+            # both the registration and the exact editor leaf before dispatch.
+            ref = current['container_ref']
+            require(current['id'] == wid and ref in (workspace['container_ref'], serving)
                     and checkout(current, read(api, path + '/repos', list))[0] == binding,
                     'Checkout changed during preparation')
+            require(prepared_editor == str(Path(ref) / Path(editor).relative_to(serving)),
+                    'Unexpected prepared checkout')
             require(api.resolve_followup_config(sid) == config, 'Saved selection changed')
             require(idle_snapshot(api, sid, wid) == before, 'Session or pending input changed')
             if alias:

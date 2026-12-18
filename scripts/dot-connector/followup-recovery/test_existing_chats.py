@@ -180,6 +180,27 @@ class ExistingChat(unittest.TestCase):
         self.assertEqual(self.path.readlink(), self.actual)
         self.assertEqual(binding.reconcile(WID, SID, EID), 'current')
 
+    def test_prepared_physical_path_keeps_one_receipt(self):
+        def physical(url):
+            if url.endswith('/integration/editor/path'):
+                return dict(success=True, data=dict(workspace_path=str(self.path)))
+            return self.get(url)
+        self.api.http_get.side_effect = physical
+        self.send()
+        self.send()
+        self.post.assert_called_once()
+        self.assertEqual(self.branch(), 'current')
+
+    def test_returned_editor_path_must_match_prepared_registration(self):
+        def changed(url):
+            if url.endswith('/integration/editor/path'):
+                return dict(success=True, data=dict(workspace_path=str(self.actual)))
+            return self.get(url)
+        self.api.http_get.side_effect = changed
+        with self.assertRaisesRegex(check.Hold, 'Unexpected prepared checkout'):
+            self.send()
+        self.post.assert_not_called()
+
     def test_conflicting_workspace_stops_before_post_and_reservation(self):
         self.db.execute("INSERT INTO workspaces VALUES(?,'current',NULL,0,0)", (key(INPUT),))
         self.db.execute("INSERT INTO workspace_repos VALUES(?,?,'main')", (key(INPUT), key(RID)))

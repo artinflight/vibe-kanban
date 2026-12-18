@@ -1,7 +1,8 @@
 # Ordinary follow-ups on existing chats
 
 Scope is the saved-selection connector preflight, automatic reconciliation
-of proven checkout transitions and native interactive original capture.
+of proven checkout transitions and native interactive original capture
+and path preparation.
 Use the operator fork's staging branch. Protect all original observations,
 active sessions, retained inputs, drafts, queues, publication and capacity
 controls. No writer restart, history rewrite, prompt replay or workspace reset.

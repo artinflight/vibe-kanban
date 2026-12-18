@@ -6,7 +6,9 @@ A failed terminal observation can remain a publication and handoff hold
 without implying an active agent. Recheck native owner, retained original
 objects, terminal writer and actual queue evidence before dispatch.
 
-The next writer build also pins the native source repository during
+The next writer build preserves the physical archive path when the configured
+workspace parent is an alias of that same directory. This keeps the exact
+owner check stable during native Send. The build also pins the native source repository during
 unpublished interactive capture. Only a verified registered linked worktree
 of that source can carry original commits across an alias change. Prior
 records are immutable. Never acknowledge historical failures from today's

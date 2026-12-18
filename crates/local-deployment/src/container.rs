@@ -1575,8 +1575,37 @@ impl LocalContainerService {
         current_dir: &Path,
         desired_dir: &Path,
     ) -> Result<PathBuf, ContainerError> {
+        // The archive reader stores a canonical path. When the configured
+        // workspace parent is an alias of that same directory, rewriting the
+        // registration here invalidates the owner snapshot held by Send.
+        // Keep the physical binding and leave pre_route_git_readiness exact.
+        if current_dir.is_symlink() || desired_dir.is_symlink() {
+            return Err(ContainerError::Other(anyhow!(
+                "Workspace directory is redirected. Check the registered workspace folder"
+            )));
+        }
         if current_dir == desired_dir {
             return Ok(current_dir.to_path_buf());
+        }
+        if current_dir.file_name() == desired_dir.file_name()
+            && current_dir.is_dir()
+            && desired_dir.exists()
+        {
+            if current_dir.is_absolute()
+                && current_dir
+                    .canonicalize()
+                    .as_deref()
+                    .is_ok_and(|p| p == current_dir)
+                && desired_dir
+                    .canonicalize()
+                    .as_deref()
+                    .is_ok_and(|p| p == current_dir)
+            {
+                return Ok(current_dir.to_path_buf());
+            }
+            return Err(ContainerError::Other(anyhow!(
+                "Workspace folders disagree. Review checkout ownership before sending"
+            )));
         }
 
         if !current_dir.exists() {

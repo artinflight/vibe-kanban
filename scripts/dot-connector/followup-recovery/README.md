@@ -51,6 +51,27 @@ cannot be made atomic with launch from outside the server.
   read-only system namespace. Only the verifier needs the private database
   directory for the conditional update. Both use the existing archive locks.
 
+## Native Send and archive path maintenance
+
+The archive path timer needs the physical checkout for its ownership check.
+The previous writer replaced that path with the configured parent alias
+during preparation. Native Send had already read the physical path, so its
+next exact comparison returned `ownership_changed` before creating a turn.
+The new writer keeps the physical path when only the parent is aliased.
+It rejects redirected workspace leaves and competing folders with the same
+name. The Git worktree and exact pre-route checks still run.
+
+Roll the compatible overlay out first. It accepts the old writer's serving
+path or an unchanged physical registration only with the exact corresponding
+editor path and a second checkout proof. A working Send immediately after
+editor preparation on the old writer is temporary. For release qualification,
+wait for normal path maintenance, verify a physical registration and use
+native Send directly, without opening the editor or preparing through Dot.
+Confirm one turn and one response, then repeat after an ordinary save or
+branch move. Test a genuinely conflicting owner separately. Keep the timer
+and archive protections enabled. A browser cannot hold the writer's custody
+lock across preparation and Send.
+
 ## Rollout and verification
 
 Use a reviewed clean checkout on the mounted SSD. Keep the existing connector

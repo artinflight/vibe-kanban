@@ -3777,3 +3777,9 @@ Covered successive worktree changes and failed historical observations.
 The embedded writer change keeps Git publication and historical uncertainty
 gated while capturing new original commits on a verified linked checkout.
 See the connector release guide for the separate activation boundaries.
+
+Direct browser testing after a path maintenance tick exposed an independent
+native ownership refusal. Preserve the physical registration for the same
+directory under a serving parent alias. Cover repeated preparation, distinct
+folders and redirected leaves. The connector checks both writer versions.
+Native preparation and the embedded helper remain pending writer rollout.

@@ -105,6 +105,16 @@ pub(crate) async fn queue_message_admitted<D: Deployment>(
         session.id,
     )
     .await?;
+    let queue = deployment.queued_message_service();
+    if queue.held(session.id)
+        || queue
+            .get_queued(session.id)
+            .is_some_and(|q| q.durable_capacity)
+    {
+        return Err(ApiError::Conflict(
+            "Check existing queued input before sending a new message.".into(),
+        ));
+    }
     services::services::original_worker::record_input(&deployment.db().pool, session.id, false)
         .await
         .map_err(|e| ApiError::Conflict(e.to_string()))?;
@@ -280,7 +290,27 @@ async fn get_queue_status(
         })));
     }
     let status = deployment.queued_message_service().get_status(session.id);
-
+    let queue = deployment.queued_message_service();
+    let mut status = status;
+    if let QueueStatus::Queued { message } = &mut status {
+        message.detail = if message.workspace_launch {
+            services::services::workspace_launch::status(&deployment.db().pool, session.id)
+                .await?
+                .map(|s| s.detail)
+        } else if queue.held(session.id) {
+            Some(
+                "Delivery requires review. Check execution history before cancelling or resending."
+                    .into(),
+            )
+        } else if message.wait_for_capacity {
+            Some(
+                "Waiting for execution capacity. Vibe will start this message automatically."
+                    .into(),
+            )
+        } else {
+            None
+        };
+    }
     Ok(ResponseJson(ApiResponse::success(status)))
 }
 

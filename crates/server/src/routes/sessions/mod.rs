@@ -237,6 +237,14 @@ pub(crate) async fn follow_up_admitted<D: Deployment>(
         session.id,
     )
     .await?;
+    let queue = deployment.queued_message_service();
+    if queue.held(session.id)
+        || queue
+            .get_queued(session.id)
+            .is_some_and(|q| q.durable_capacity)
+    {
+        return Err(ApiError::Conflict("This session has retained input. Check the queue and cancel it before manually submitting a replacement.".into()));
+    }
     services::services::original_worker::record_input(
         &deployment.db().pool,
         session.id,
@@ -386,19 +394,23 @@ pub(crate) async fn follow_up_admitted<D: Deployment>(
                     "Bounded continuation cannot be queued after failed admission".into(),
                 ));
             }
-            let queued = deployment.queued_message_service().queue_for_capacity(
-                session.id,
-                DraftFollowUpData {
-                    message: prompt,
-                    executor_config: payload.executor_config.clone(),
-                },
-            );
-            if services::services::admission::automatic_git_sync() {
-                deployment
-                    .queued_message_service()
-                    .persist(pool, session.id)
-                    .await?;
-            }
+            let queued = deployment
+                .queued_message_service()
+                .enqueue_capacity(
+                    pool,
+                    session.id,
+                    DraftFollowUpData {
+                        message: prompt,
+                        executor_config: payload.executor_config.clone(),
+                    },
+                    match action.typ() {
+                        ExecutorActionType::CodingAgentFollowUpRequest(request) => {
+                            request.reset_to_message_id.clone()
+                        }
+                        _ => None,
+                    },
+                )
+                .await?;
 
             deployment
                 .track_if_analytics_allowed(

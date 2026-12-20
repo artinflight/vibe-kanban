@@ -12,6 +12,7 @@ interface UseSessionQueueInteractionResult {
   /** Whether a message is currently queued */
   isQueued: boolean;
   revival: RevivalStatus | null;
+  queueDetail?: string;
   /** The queued message content, if any */
   queuedMessage: string | null;
   /** The executor config from the queued message, if any */
@@ -118,6 +119,12 @@ export function useSessionQueueInteraction({
   return {
     revival: queueStatus.status === 'restoring' ? queueStatus.revival : null,
     isQueued,
+    queueDetail:
+      queuedMessageData &&
+      'detail' in queuedMessageData &&
+      typeof queuedMessageData.detail === 'string'
+        ? queuedMessageData.detail
+        : undefined,
     queuedMessage,
     queuedConfig,
     queuedCount,

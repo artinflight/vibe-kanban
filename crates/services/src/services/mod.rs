@@ -32,3 +32,4 @@ pub mod repo;
 pub mod report_review;
 
 mod fixed_baseline_capture;
+pub mod workspace_launch;

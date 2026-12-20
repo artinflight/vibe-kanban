@@ -1,14 +1,11 @@
-import type {
-  CreateAndStartWorkspaceRequest,
-  CreateAndStartWorkspaceResponse,
-  Workspace,
-} from 'shared/types';
+import type { CreateAndStartWorkspaceRequest, Workspace } from 'shared/types';
 
 type IssueLink = { remoteProjectId: string; issueId: string };
 type WorkspaceApi = {
   createAndStart: (
-    data: CreateAndStartWorkspaceRequest
-  ) => Promise<CreateAndStartWorkspaceResponse>;
+    data: CreateAndStartWorkspaceRequest,
+    requestId: ReturnType<typeof crypto.randomUUID>
+  ) => Promise<{ workspace: Workspace }>;
   linkToIssue: (
     workspace: string,
     project: string,
@@ -27,6 +24,12 @@ export class WorkspaceLinkError extends Error {
     this.workspaceId = workspaceId;
   }
 }
+
+// Bind retries to the original mutation input before adding the verified issue link.
+const requestIds = new WeakMap<
+  CreateAndStartWorkspaceRequest,
+  ReturnType<typeof crypto.randomUUID>
+>();
 
 export async function createLinkedWorkspace(
   api: WorkspaceApi,
@@ -72,10 +75,12 @@ export async function createLinkedWorkspace(
     }
   }
 
-  let { workspace } = await api.createAndStart({
-    ...data,
-    linked_issue: linkedIssue,
-  });
+  const requestId = requestIds.get(data) ?? crypto.randomUUID();
+  requestIds.set(data, requestId);
+  let { workspace } = await api.createAndStart(
+    { ...data, linked_issue: linkedIssue },
+    requestId
+  );
   if (
     localOnly &&
     workspace.task_id &&

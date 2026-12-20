@@ -22,6 +22,25 @@ pub struct QueuedMessage {
     /// a currently running turn in the same session to finish.
     #[serde(default)]
     pub wait_for_capacity: bool,
+    /// A workspace start must go through its original setup and receipt path.
+    #[serde(default)]
+    #[ts(skip)]
+    pub workspace_launch: bool,
+    /// Only new, explicitly persisted capacity requests can resume without Git sync.
+    #[serde(default)]
+    #[ts(skip)]
+    pub durable_capacity: bool,
+    /// Set only when reading queue state for the composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub detail: Option<String>,
+    /// A replacement execution invalidates a delayed follow-up, even across restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub capacity_predecessor: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub reset_to_message_id: Option<String>,
 }
 
 impl QueuedMessage {
@@ -108,6 +127,11 @@ impl QueuedMessageService {
             messages: vec![data],
             queued_at: Utc::now(),
             wait_for_capacity: false,
+            workspace_launch: false,
+            durable_capacity: false,
+            detail: None,
+            capacity_predecessor: None,
+            reset_to_message_id: None,
         };
         self.queue.insert(session_id, queued.clone());
         queued
@@ -130,9 +154,80 @@ impl QueuedMessageService {
             messages: vec![data],
             queued_at: Utc::now(),
             wait_for_capacity: true,
+            workspace_launch: false,
+            durable_capacity: false,
+            detail: None,
+            capacity_predecessor: None,
+            reset_to_message_id: None,
         };
         self.queue.insert(session_id, queued.clone());
         queued
+    }
+
+    /// Publish only after durable acceptance. No competing message may be
+    /// appended to a launch, held dispatch or unresolved pre-existing batch.
+    pub async fn enqueue_capacity(
+        &self,
+        pool: &sqlx::SqlitePool,
+        session_id: Uuid,
+        data: DraftFollowUpData,
+        reset_to_message_id: Option<String>,
+    ) -> Result<QueuedMessage, sqlx::Error> {
+        let previous = self.get_queued(session_id);
+        if self.recovery_holds.contains_key(&session_id)
+            || previous.as_ref().is_some_and(|q| q.workspace_launch)
+        {
+            return Err(sqlx::Error::Protocol(
+                "Inspect the existing queued request before sending again".into(),
+            ));
+        }
+        let mut queued = previous.unwrap_or_else(|| QueuedMessage {
+            session_id,
+            data: data.clone(),
+            messages: vec![],
+            queued_at: Utc::now(),
+            wait_for_capacity: true,
+            workspace_launch: false,
+            durable_capacity: true,
+            detail: None,
+            capacity_predecessor: None,
+            reset_to_message_id: None,
+        });
+        queued.data = data.clone();
+        queued.messages.push(data);
+        queued.wait_for_capacity = true;
+        queued.durable_capacity = true;
+        queued.reset_to_message_id = reset_to_message_id;
+        queued.capacity_predecessor = sqlx::query_scalar(
+            "SELECT id FROM execution_processes WHERE session_id=? AND run_reason='codingagent'
+             AND dropped=0 ORDER BY created_at DESC,rowid DESC LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await?;
+        let encoded = serde_json::to_string(&queued)
+            .map_err(|_| sqlx::Error::Protocol("queue serialization failed".into()))?;
+        let changed = sqlx::query("INSERT INTO turn_github_sync_user_queue SELECT id,workspace_id,?,'queued' FROM sessions WHERE id=? ON CONFLICT(session_id) DO UPDATE SET data=excluded.data WHERE state='queued' AND workspace_id=excluded.workspace_id AND COALESCE(json_extract(data,'$.workspace_launch'),0)=0")
+            .bind(encoded).bind(session_id).execute(pool).await?.rows_affected();
+        if changed != 1 {
+            return Err(sqlx::Error::Protocol(
+                "Capacity queue ownership changed".into(),
+            ));
+        }
+        self.restore_message(queued.clone());
+        Ok(queued)
+    }
+
+    pub(super) fn resume_launch(&self, session: Uuid) {
+        self.recovery_holds.remove(&session);
+    }
+
+    pub fn held(&self, session_id: Uuid) -> bool {
+        self.recovery_holds.contains_key(&session_id)
+    }
+
+    pub fn hold(&self, session_id: Uuid) {
+        self.recovery_holds.insert(session_id, ());
     }
 
     /// Cancel/remove a queued message for a session
@@ -148,6 +243,13 @@ impl QueuedMessageService {
         pool: &sqlx::SqlitePool,
         session_id: Uuid,
     ) -> Result<Option<QueuedMessage>, sqlx::Error> {
+        if self
+            .get_queued(session_id)
+            .is_some_and(|q| q.workspace_launch)
+        {
+            super::workspace_launch::cancel(pool, session_id).await?;
+            return Ok(self.cancel_queued(session_id));
+        }
         sqlx::query("DELETE FROM turn_github_sync_user_queue WHERE session_id = ?")
             .bind(session_id)
             .execute(pool)
@@ -163,7 +265,12 @@ impl QueuedMessageService {
     /// Take (remove and return) the queued message for a session.
     /// Used by finalization flow to consume the queued message.
     pub fn take_queued(&self, session_id: Uuid) -> Option<QueuedMessage> {
-        if self.recovery_holds.contains_key(&session_id) {
+        if self.held(session_id)
+            || self
+                .queue
+                .get(&session_id)
+                .is_some_and(|q| q.workspace_launch)
+        {
             return None;
         }
         self.queue.remove(&session_id).map(|(_, v)| v)
@@ -246,10 +353,39 @@ impl QueuedMessageService {
             if queued.session_id != session_id {
                 return Err(sqlx::Error::Protocol("durable queue owner mismatch".into()));
             }
-            if state == "dispatching" || !super::admission::automatic_git_sync() {
+            let resume = if queued.workspace_launch {
+                super::workspace_launch::resumable(pool, session_id).await?
+            } else {
+                state == "queued"
+                    && (super::admission::automatic_git_sync()
+                        || (queued.wait_for_capacity && queued.durable_capacity))
+            };
+            if !resume {
                 self.recovery_holds.insert(session_id, ());
             }
             self.queue.insert(session_id, queued);
+        }
+        Ok(())
+    }
+
+    /// Claim the exact durable owner. A different latest turn may be a
+    /// manual replacement. Never silently rebase the prompt onto that turn.
+    pub async fn begin_capacity_dispatch(
+        &self,
+        pool: &sqlx::SqlitePool,
+        queued: &QueuedMessage,
+    ) -> Result<(), sqlx::Error> {
+        let result=sqlx::query(
+            "UPDATE turn_github_sync_user_queue SET state='dispatching'
+             WHERE session_id=?1 AND state='queued' AND json_extract(data,'$.durable_capacity')=1
+             AND workspace_id=(SELECT workspace_id FROM sessions WHERE id=?1)
+             AND (SELECT id FROM execution_processes WHERE session_id=?1 AND run_reason='codingagent'
+                  AND dropped=0 ORDER BY created_at DESC,rowid DESC LIMIT 1) IS ?2"
+        ).bind(queued.session_id).bind(queued.capacity_predecessor).execute(pool).await?;
+        if result.rows_affected() != 1 {
+            return Err(sqlx::Error::Protocol(
+                "Capacity queue owner or preceding turn changed".into(),
+            ));
         }
         Ok(())
     }

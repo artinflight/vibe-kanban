@@ -540,6 +540,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const {
     revival,
     isQueued,
+    queueDetail,
     queuedMessage,
     queuedConfig,
     queuedCount,
@@ -1195,6 +1196,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         onPasteFiles: uploadFiles,
       }}
       queuedCount={queuedCount}
+      queueDetail={queueDetail}
       session={{
         sessions,
         selectedSessionId: sessionId,

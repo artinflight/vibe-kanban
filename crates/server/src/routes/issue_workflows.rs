@@ -8,6 +8,7 @@ use axum::{
 use db::models::{
     issue_workflow::{IssueWorkflow, Reservation, ReservedRepo, WorkflowError},
     requests::WorkspaceRepoInput,
+    scratch::DraftFollowUpData,
     session::Session,
     task::TaskStatus,
     workspace::Workspace,
@@ -15,7 +16,7 @@ use db::models::{
 use deployment::Deployment;
 use executors::{profile::ExecutorConfig, routing::RoutingMode};
 use serde::{Deserialize, Serialize};
-use services::services::{admission, container::ContainerService};
+use services::services::{admission, container::ContainerService, workspace_launch};
 use sha2::{Digest, Sha256};
 use utils::response::ApiResponse;
 use uuid::Uuid;
@@ -162,6 +163,7 @@ struct Receipt {
     assignment_verified: bool,
     // Exact persisted launch evidence, never inferred from workspace existence.
     executions: Vec<ExecutionEvidence>,
+    launch: Option<workspace_launch::LaunchStatus>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -200,7 +202,12 @@ async fn receipt(deployment: &DeploymentImpl, row: IssueWorkflow) -> Result<Rece
     .await?;
     let executions = sqlx::query_as("SELECT id,run_reason,status,dropped FROM execution_processes WHERE session_id=? ORDER BY created_at,rowid LIMIT 100")
         .bind(row.session_id).fetch_all(pool).await?;
+    let launch = match row.session_id {
+        Some(id) if row.operation == "start" => workspace_launch::status(pool, id).await?,
+        _ => None,
+    };
     Ok(Receipt {
+        launch,
         workflow: row,
         current_link,
         assignment_verified,
@@ -362,30 +369,6 @@ async fn prepare(
     Ok(Json(ApiResponse::success(receipt(&deployment, row).await?)))
 }
 
-/// Same write-ahead admission pattern as explicit steering. The caller owns
-/// current source/config checks and existing admission lock; this function owns
-/// exactly one effect for the durable request across cancellation and retries.
-async fn dispatch_once<F, Fut>(
-    pool: &sqlx::SqlitePool,
-    row: &IssueWorkflow,
-    dispatch: F,
-) -> Result<IssueWorkflow, ApiError>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Uuid, ApiError>>,
-{
-    if row.claim_launch(pool).await? {
-        if let Ok(execution) = dispatch().await {
-            row.record_started(pool, execution).await?;
-        }
-    } else {
-        row.reconcile_terminal(pool).await?;
-    }
-    IssueWorkflow::find(pool, row.request_id)
-        .await?
-        .ok_or_else(|| ApiError::Conflict("Receipt missing".into()))
-}
-
 async fn launch(
     State(deployment): State<DeploymentImpl>,
     Path(id): Path<Uuid>,
@@ -395,78 +378,89 @@ async fn launch(
     if request.request_id != id || request.operation != Operation::Start {
         return Err(ApiError::BadRequest("Exact start request required".into()));
     }
-    admission::locked(async {
-        let pool = &deployment.db().pool;
-        let row = IssueWorkflow::find(pool, id)
-            .await?
-            .ok_or_else(|| ApiError::Conflict("Reserve workflow first".into()))?;
-        if row.project_id != request.project_id || row.request_hash != request.hash()? {
-            return Err(ApiError::Conflict("Request identity changed".into()));
-        }
-        if row.phase != "reserved" {
+    // A dropped connector response must not cancel a committed launch.
+    tokio::spawn(admission::locked(launch_admitted(deployment, request)))
+        .await
+        .map_err(|_| {
+            ApiError::BadGateway("Read the original workflow receipt before intervening".into())
+        })?
+}
+
+async fn launch_admitted(
+    deployment: DeploymentImpl,
+    request: Request,
+) -> Result<Json<ApiResponse<Receipt>>, ApiError> {
+    let id = request.request_id;
+    let pool = &deployment.db().pool;
+    let row = IssueWorkflow::find(pool, id)
+        .await?
+        .ok_or_else(|| ApiError::Conflict("Reserve workflow first".into()))?;
+    if row.project_id != request.project_id || row.request_hash != request.hash()? {
+        return Err(ApiError::Conflict("Request identity changed".into()));
+    }
+    if row.phase != "reserved" {
+        if row.phase == "launching"
+            && let Some(session) = row.session_id
+            && workspace_launch::status(pool, session).await?.is_none()
+        {
             row.reconcile_terminal(pool).await?;
-            let current = IssueWorkflow::find(pool, id)
-                .await?
-                .ok_or_else(|| ApiError::Conflict("Receipt missing".into()))?;
-            return Ok(Json(ApiResponse::success(
-                receipt(&deployment, current).await?,
-            )));
         }
-        let current = receipt(&deployment, row.clone()).await?;
-        if !current.current_link || !current.assignment_verified {
+        let current = IssueWorkflow::find(pool, id)
+            .await?
+            .ok_or_else(|| ApiError::Conflict("Receipt missing".into()))?;
+        return Ok(Json(ApiResponse::success(
+            receipt(&deployment, current).await?,
+        )));
+    }
+    let current = receipt(&deployment, row.clone()).await?;
+    if !current.current_link || !current.assignment_verified {
+        return Err(ApiError::Conflict(
+            "Issue link or assignment changed".into(),
+        ));
+    }
+    let workspace = Workspace::find_by_id(
+        pool,
+        row.workspace_id
+            .ok_or_else(|| ApiError::Conflict("Workspace missing".into()))?,
+    )
+    .await?
+    .ok_or_else(|| ApiError::Conflict("Workspace missing".into()))?;
+    let session = Session::find_by_id(
+        pool,
+        row.session_id
+            .ok_or_else(|| ApiError::Conflict("Session missing".into()))?,
+    )
+    .await?
+    .ok_or_else(|| ApiError::Conflict("Session missing".into()))?;
+    let start = request
+        .start
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("Start selection required".into()))?;
+    if session.workspace_id != workspace.id
+        || session.executor.as_deref() != Some(start.executor_config.executor.to_string().as_str())
+    {
+        return Err(ApiError::Conflict("Reserved session changed".into()));
+    }
+    let queue = deployment.queued_message_service();
+    let data = DraftFollowUpData {
+        message: start.prompt.clone(),
+        executor_config: start.executor_config.clone(),
+    };
+    admission::owner(workspace.id, async {
+        let accepted = workspace_launch::accept(pool, queue, &session, data, Some(&row)).await?;
+        if !accepted {
             return Err(ApiError::Conflict(
-                "Issue link or assignment changed".into(),
+                "Launch not accepted. Check chat, ownership, queued input and prior executions."
+                    .into(),
             ));
         }
-        let workspace = Workspace::find_by_id(
-            pool,
-            row.workspace_id
-                .ok_or_else(|| ApiError::Conflict("Workspace missing".into()))?,
-        )
-        .await?
-        .ok_or_else(|| ApiError::Conflict("Workspace missing".into()))?;
-        let session = Session::find_by_id(
-            pool,
-            row.session_id
-                .ok_or_else(|| ApiError::Conflict("Session missing".into()))?,
-        )
-        .await?
-        .ok_or_else(|| ApiError::Conflict("Session missing".into()))?;
-        let start = request
-            .start
-            .as_ref()
-            .ok_or_else(|| ApiError::BadRequest("Start selection required".into()))?;
-        if session.workspace_id != workspace.id
-            || session.executor.as_deref()
-                != Some(start.executor_config.executor.to_string().as_str())
-        {
-            return Err(ApiError::Conflict("Reserved session changed".into()));
-        }
-        // Deterministic existing worktree preparation is resumable before launch
-        // admission. No setup or agent command is sent by ensure_container_exists.
-        deployment
-            .container()
-            .ensure_container_exists(&workspace)
-            .await
-            .map_err(ApiError::Container)?;
-        let row = dispatch_once(pool, &row, || async {
-            let actual = Workspace::find_by_id(pool, workspace.id)
-                .await?
-                .ok_or_else(|| ApiError::Conflict("Workspace missing".into()))?;
-            deployment
-                .container()
-                .start_workspace_session(
-                    &actual,
-                    &session,
-                    start.executor_config.clone(),
-                    start.prompt.clone(),
-                )
-                .await
-                .map(|execution| execution.id)
-                .map_err(ApiError::Container)
-        })
-        .await?;
-        Ok(Json(ApiResponse::success(receipt(&deployment, row).await?)))
+        workspace_launch::dispatch(deployment.container(), queue, session.id).await?;
+        let current = IssueWorkflow::find(pool, id)
+            .await?
+            .ok_or_else(|| ApiError::Conflict("Receipt missing".into()))?;
+        Ok(Json(ApiResponse::success(
+            receipt(&deployment, current).await?,
+        )))
     })
     .await
 }
@@ -645,89 +639,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_native_dispatch_claims_exactly_one_effect() {
+    async fn claim_and_queue_commit_together_and_only_once() {
+        use executors::executors::BaseCodingAgent;
+        use services::services::queued_message::QueuedMessageService;
         let (pool, row) = reserved_fixture().await;
-        let count = std::sync::atomic::AtomicUsize::new(0);
-        let dispatch = || async {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let execution = Uuid::new_v4();
-            sqlx::query("INSERT INTO execution_processes(id,session_id) VALUES(?,?)")
-                .bind(execution)
-                .bind(row.session_id)
-                .execute(&pool)
-                .await?;
-            Ok(execution)
+        sqlx::raw_sql(include_str!(
+            "../../../db/migrations/20261219235500_workspace_launch_receipts.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let session = Session {
+            id: row.session_id.unwrap(),
+            workspace_id: row.workspace_id.unwrap(),
+            executor: Some("CODEX".into()),
+            name: None,
+            agent_working_dir: None,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
         };
-        let (a, b) = tokio::join!(
-            dispatch_once(&pool, &row, dispatch),
-            dispatch_once(&pool, &row, dispatch)
+        let queue = QueuedMessageService::new();
+        let data = || DraftFollowUpData {
+            message: "exact prompt".into(),
+            executor_config: ExecutorConfig::new(BaseCodingAgent::Codex),
+        };
+        let accept = || workspace_launch::accept(&pool, &queue, &session, data(), Some(&row));
+        assert!(accept().await.is_err()); // No queue table. Claim must roll back.
+        assert_eq!(
+            IssueWorkflow::find(&pool, row.request_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            "reserved"
         );
-        assert!(a.is_ok() && b.is_ok());
-        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
-        let number: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_processes")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(number, 1);
-    }
-
-    #[tokio::test]
-    async fn cancelled_handler_after_claim_never_reissues_launch() {
-        let (pool, row) = reserved_fixture().await;
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let (owned_pool, owned_row) = (pool.clone(), row.clone());
-        let task = tokio::spawn(async move {
-            dispatch_once(&owned_pool, &owned_row, || async move {
-                let _ = send.send(());
-                std::future::pending::<Result<Uuid, ApiError>>().await
-            })
-            .await
-        });
-        receive.await.unwrap();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        let called = std::sync::atomic::AtomicBool::new(false);
-        let result = dispatch_once(&pool, &row, || async {
-            called.store(true, std::sync::atomic::Ordering::SeqCst);
-            Err(ApiError::Conflict("Duplicate dispatch".into()))
-        })
+        sqlx::raw_sql(include_str!(
+            "../../../db/migrations/20261013120000_turn_github_sync.sql"
+        ))
+        .execute(&pool)
         .await
         .unwrap();
-        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(result.phase, "launching");
-        assert_eq!(result.workspace_id, row.workspace_id);
-    }
-
-    #[tokio::test]
-    async fn lost_response_after_process_persistence_reconciles_terminal_without_retry() {
-        let (pool, row) = reserved_fixture().await;
-        let execution = Uuid::new_v4();
-        let unknown = dispatch_once(&pool, &row, || async {
-            sqlx::query("INSERT INTO execution_processes(id,session_id) VALUES(?,?)")
-                .bind(execution)
-                .bind(row.session_id)
-                .execute(&pool)
-                .await?;
-            Err(ApiError::BadGateway(
-                "Synthetic lost native response".into(),
-            ))
-        })
-        .await
-        .unwrap();
-        assert_eq!(unknown.phase, "launching");
-        sqlx::query("UPDATE execution_processes SET status='failed'")
+        let (a, b) = tokio::join!(accept(), accept());
+        assert_ne!(a.unwrap(), b.unwrap());
+        assert_eq!(
+            IssueWorkflow::find(&pool, row.request_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .phase,
+            "launching"
+        );
+        let restored = QueuedMessageService::new();
+        restored.restore(&pool).await.unwrap();
+        assert_eq!(restored.oldest_capacity_session_id(), Some(session.id));
+        assert!(restored.take_queued(session.id).is_none());
+        assert_eq!(
+            restored.get_queued(session.id).unwrap().data.message,
+            "exact prompt"
+        );
+        sqlx::query("UPDATE workspace_launch_receipts SET state='dispatching'")
             .execute(&pool)
             .await
             .unwrap();
-        let called = std::sync::atomic::AtomicBool::new(false);
-        let result = dispatch_once(&pool, &row, || async {
-            called.store(true, std::sync::atomic::Ordering::SeqCst);
-            Err(ApiError::Conflict("Duplicate dispatch".into()))
-        })
-        .await
-        .unwrap();
-        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(result.phase, "settled");
-        assert_eq!(result.execution_process_id, Some(execution));
+        let uncertain = QueuedMessageService::new();
+        uncertain.restore(&pool).await.unwrap();
+        assert!(uncertain.held(session.id));
+        assert_eq!(uncertain.oldest_capacity_session_id(), None);
+        assert!(!accept().await.unwrap());
     }
 }

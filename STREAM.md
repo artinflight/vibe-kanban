@@ -1,3 +1,12 @@
+# Workspace launch recovery on vk/19e2-vk-workspace-lau
+
+Restore durable first-turn admission and capacity handling through the existing
+queue. Preserve current owners and exclude historical replay. See
+[the recovery plan](VK_WORKSPACE_LAUNCH_RECOVERY.md). The integration branch is based
+on fork/staging at a8525d802. Keep the production backend running. Use Desktop B for build
+qualification. The separate Dot connector overlay is live. The native
+backend change remains a candidate. Existing archive qualification work continues below.
+
 # Combined archive/revival cutover preparation
 
 Finish the full dedup/packed-reader/archive/revival/Nightly release so the

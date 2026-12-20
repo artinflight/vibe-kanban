@@ -214,6 +214,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   supportsContextUsage?: boolean;
   dropzone?: DropzoneProps;
   queuedCount?: number;
+  queueDetail?: string;
 }
 
 function defaultExecutorLabel(executor: string) {
@@ -281,6 +282,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   supportsContextUsage,
   dropzone,
   queuedCount = 0,
+  queueDetail,
 }: SessionChatBoxProps<TExecutor>) {
   const { t } = useTranslation('tasks');
   const askQuestionBannerRef = useRef<AskUserQuestionBannerHandle>(null);
@@ -650,13 +652,14 @@ export function SessionChatBox<TExecutor extends string = string>({
         >
           <ClockIcon className="h-4 w-4 text-low" />
           <span className="text-sm text-low">
-            {queuedCount > 1
-              ? t('followUp.queuedMessages', {
-                  count: queuedCount,
-                  defaultValue:
-                    '{{count}} messages queued - will execute when current run finishes',
-                })
-              : t('followUp.queuedMessage')}
+            {queueDetail ??
+              (queuedCount > 1
+                ? t('followUp.queuedMessages', {
+                    count: queuedCount,
+                    defaultValue:
+                      '{{count}} messages queued - will execute when current run finishes',
+                  })
+                : t('followUp.queuedMessage'))}
           </span>
         </div>
       );

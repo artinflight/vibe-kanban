@@ -53,9 +53,9 @@ use services::services::{
     diff_stream::{self, DiffStreamHandle},
     file::FileService,
     notification::NotificationService,
-    queued_message::QueuedMessageService,
+    queued_message::{QueuedMessage, QueuedMessageService},
     remote_client::RemoteClient,
-    remote_sync,
+    remote_sync, workspace_launch,
 };
 use tokio::{sync::RwLock, task::JoinHandle};
 use tokio_util::io::ReaderStream;
@@ -1307,7 +1307,28 @@ impl LocalContainerService {
 
                     if should_start_next {
                         // If the process exited successfully, start the next action
-                        if let Err(e) = container.try_start_next_action(&ctx).await {
+                        let result = if ctx.execution_process.run_reason
+                            == ExecutionProcessRunReason::SetupScript
+                        {
+                            services::services::admission::owner(ctx.workspace.id, async {
+                                if workspace_launch::after_setup(
+                                    &container,
+                                    &container.queued_message_service,
+                                    ctx.session.id,
+                                    ctx.execution_process.id,
+                                )
+                                .await?
+                                {
+                                    Ok(())
+                                } else {
+                                    container.try_start_next_action(&ctx).await
+                                }
+                            })
+                            .await
+                        } else {
+                            container.try_start_next_action(&ctx).await
+                        };
+                        if let Err(e) = result {
                             tracing::error!("Failed to start next action after completion: {}", e);
                         }
                     } else {
@@ -1916,6 +1937,11 @@ impl LocalContainerService {
         let Some(queued_msg) = self.queued_message_service.take_queued(ctx.session.id) else {
             return QueuedFollowUpOutcome::NoQueuedMessage;
         };
+        if queued_msg.durable_capacity {
+            // Capacity batches have their own FIFO wakeup even on session exit.
+            self.queued_message_service.restore_message(queued_msg);
+            return QueuedFollowUpOutcome::NoQueuedMessage;
+        }
         if !automatic
             && matches!(
                 ctx.execution_process.status,
@@ -1926,7 +1952,7 @@ impl LocalContainerService {
         }
         let queued_data = queued_msg.clone().into_follow_up_data();
         if let Err(e) = self
-            .start_queued_follow_up_for_session(&ctx.workspace, &ctx.session, &queued_data)
+            .start_queued_follow_up_for_session(&ctx.workspace, &ctx.session, &queued_data, None)
             .await
         {
             if automatic {
@@ -1959,6 +1985,11 @@ impl LocalContainerService {
                 Ok(None) => {
                     // Preserve the existing missing-owner discard behavior so
                     // one orphan cannot starve every other capacity queue.
+                    if self.queued_message_service.get_queued(session_id).is_some_and(|q| q.durable_capacity) {
+                        self.queued_message_service.hold(session_id);
+                        tracing::error!(%session_id, "Queued session missing. Input retained for operator review");
+                        return QueuedFollowUpOutcome::FailedToStart;
+                    }
                     self.queued_message_service.take_queued(session_id);
                     return QueuedFollowUpOutcome::Discarded;
                 }
@@ -1983,6 +2014,22 @@ impl LocalContainerService {
             .is_some_and(|queued| queued.wait_for_capacity)
         {
             return QueuedFollowUpOutcome::NoQueuedMessage;
+        }
+        if self
+            .queued_message_service
+            .get_queued(session_id)
+            .is_some_and(|q| q.workspace_launch)
+        {
+            return match workspace_launch::dispatch(self, &self.queued_message_service, session_id)
+                .await
+            {
+                Ok(Some(_)) => QueuedFollowUpOutcome::Started,
+                Ok(None) => QueuedFollowUpOutcome::NoQueuedMessage,
+                Err(error) => {
+                    tracing::error!(%session_id, %error, "Workspace launch receipt unavailable. Input retained");
+                    QueuedFollowUpOutcome::FailedToStart
+                }
+            };
         }
         let Some(queued_msg) = self.queued_message_service.take_queued(session_id) else {
             return QueuedFollowUpOutcome::NoQueuedMessage;
@@ -2031,6 +2078,12 @@ impl LocalContainerService {
             }
         };
 
+        if queued_msg.durable_capacity && (workspace.archived || workspace.worktree_deleted) {
+            self.queued_message_service.hold(session_id);
+            self.queued_message_service.restore_message(queued_msg);
+            tracing::warn!(%session_id, "Workspace archived or removed. Capacity input retained");
+            return QueuedFollowUpOutcome::FailedToStart;
+        }
         if ExecutionProcess::has_running_queue_consumer_for_session(&self.db.pool, session.id)
             .await
             .unwrap_or(true)
@@ -2042,7 +2095,12 @@ impl LocalContainerService {
 
         let queued_data = queued_msg.clone().into_follow_up_data();
         match self
-            .start_queued_follow_up_for_session(&workspace, &session, &queued_data)
+            .start_queued_follow_up_for_session(
+                &workspace,
+                &session,
+                &queued_data,
+                queued_msg.durable_capacity.then_some(&queued_msg),
+            )
             .await
         {
             Ok(_) => {
@@ -2053,17 +2111,34 @@ impl LocalContainerService {
                 }
                 QueuedFollowUpOutcome::Started
             }
+            Err(error) if queued_msg.durable_capacity && !error.is_execution_limit_reached() => {
+                self.queued_message_service.hold(session_id);
+                self.queued_message_service.restore_message(queued_msg);
+                if let Err(e) = self
+                    .queued_message_service
+                    .begin_dispatch(&self.db.pool, session_id)
+                    .await
+                {
+                    tracing::error!(%session_id,%e,"Could not persist recovery hold");
+                }
+                tracing::error!(%session_id,%error,"Follow-up needs operator review. Input retained");
+                QueuedFollowUpOutcome::FailedToStart
+            }
             Err(error)
                 if error.is_execution_limit_reached()
                     || services::services::admission::automatic_git_sync() =>
             {
                 self.queued_message_service
                     .restore_message(queued_msg.clone());
-                if services::services::admission::automatic_git_sync() {
-                    let _ = self
+                if (queued_msg.durable_capacity
+                    || services::services::admission::automatic_git_sync())
+                    && let Err(error) = self
                         .queued_message_service
                         .persist(&self.db.pool, session.id)
-                        .await;
+                        .await
+                {
+                    self.queued_message_service.hold(session_id);
+                    tracing::error!(%session_id,%error,"Capacity queue could not be rearmed. Input retained");
                 }
                 QueuedFollowUpOutcome::NoQueuedMessage
             }
@@ -2085,6 +2160,7 @@ impl LocalContainerService {
         workspace: &Workspace,
         session: &Session,
         queued_data: &DraftFollowUpData,
+        capacity_batch: Option<&QueuedMessage>,
     ) -> Result<ExecutionProcess, ContainerError> {
         let executor_profile_id = queued_data.executor_config.profile_id();
 
@@ -2129,7 +2205,7 @@ impl LocalContainerService {
                 capacity: None,
                 prompt: queued_data.message.clone(),
                 session_id: info.session_id,
-                reset_to_message_id: None,
+                reset_to_message_id: capacity_batch.and_then(|q| q.reset_to_message_id.clone()),
                 executor_config: queued_data.executor_config.clone(),
                 working_dir: working_dir.clone(),
             })
@@ -2143,8 +2219,13 @@ impl LocalContainerService {
 
         let action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
 
-        let automatic = services::services::admission::automatic_git_sync();
-        if automatic {
+        let automatic =
+            capacity_batch.is_some() || services::services::admission::automatic_git_sync();
+        if let Some(batch) = capacity_batch {
+            self.queued_message_service
+                .begin_capacity_dispatch(&self.db.pool, batch)
+                .await?;
+        } else if automatic {
             self.queued_message_service
                 .begin_dispatch(&self.db.pool, session.id)
                 .await?;

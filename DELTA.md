@@ -3768,3 +3768,18 @@ pending-revival backup coverage. Preserved exact shipped frontend features via
 three-way reconciliation; 1,327-input gate passes. Prepared root inspector
 package for external manager without installation/restart. Combined cutover
 qualification is still open; see HANDOFF.
+
+2026-12-20 — Workspace launch recovery candidate. Confirmed error loss after
+claim and eight active Codex units at the incident. Added durable queue
+admission and receipt reporting. Audited historical exceptions without writes
+or replay. See VK_WORKSPACE_LAUNCH_RECOVERY.md for manager gates and limits.
+
+2026-12-20 — Operator excluded backend restart and selected Desktop B.
+Prepared a connector-only pre-dispatch hold with the existing private journal
+and original backend claim. Safety and rollout limits are recorded in
+VK_WORKSPACE_LAUNCH_RECOVERY.md. The running services are unchanged.
+
+2026-12-20 11:48:41 UTC — Approved idle Dot connector update installed.
+Backend PID unchanged and all six active execution units preserved. Live
+MCP receipt checks confirmed review guidance on the manual launch and no
+replay of either exception. Native backend changes remain undeployed.

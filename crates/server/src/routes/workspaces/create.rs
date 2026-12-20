@@ -4,16 +4,20 @@ use std::collections::HashMap;
 
 use axum::{Json, extract::State, response::Json as ResponseJson};
 use db::models::{
+    execution_process::ExecutionProcess,
     project::Project,
     requests::{
-        CreateAndStartWorkspaceRequest, CreateAndStartWorkspaceResponse, CreateWorkspaceApiRequest,
-        LinkedIssueInfo, WorkspaceRepoInput,
+        CreateAndStartWorkspaceRequest, CreateWorkspaceApiRequest, LinkedIssueInfo,
+        WorkspaceRepoInput,
     },
+    scratch::DraftFollowUpData,
+    session::{CreateSession, Session},
     task::Task,
     workspace::{CreateWorkspace, Workspace},
 };
 use deployment::Deployment;
-use services::services::container::ContainerService;
+use services::services::{admission, container::ContainerService, workspace_launch};
+use sha2::{Digest, Sha256};
 use sqlx::Error as SqlxError;
 use utils::response::ApiResponse;
 use uuid::Uuid;
@@ -31,7 +35,15 @@ pub(crate) async fn create_workspace_record(
     name: Option<String>,
     linked_issue: Option<&LinkedIssueInfo>,
 ) -> Result<Workspace, ApiError> {
-    let workspace_id = Uuid::new_v4();
+    create_workspace_with_id(deployment, name, linked_issue, Uuid::new_v4()).await
+}
+
+async fn create_workspace_with_id(
+    deployment: &DeploymentImpl,
+    name: Option<String>,
+    linked_issue: Option<&LinkedIssueInfo>,
+    workspace_id: Uuid,
+) -> Result<Workspace, ApiError> {
     let branch_label = name
         .as_deref()
         .filter(|branch_label| !branch_label.is_empty())
@@ -357,10 +369,53 @@ fn rewrite_imported_issue_attachments_markdown(
     rewritten
 }
 
+#[derive(serde::Serialize)]
+pub struct WorkspaceStartResult {
+    workspace: Workspace,
+    session_id: Uuid,
+    execution_process: Option<ExecutionProcess>,
+    launch: Option<workspace_launch::LaunchStatus>,
+}
+
 pub async fn create_and_start_workspace(
     State(deployment): State<DeploymentImpl>,
+    headers: axum::http::HeaderMap,
     Json(payload): Json<CreateAndStartWorkspaceRequest>,
-) -> Result<ResponseJson<ApiResponse<CreateAndStartWorkspaceResponse>>, ApiError> {
+) -> Result<ResponseJson<ApiResponse<WorkspaceStartResult>>, ApiError> {
+    let key = headers
+        .get("idempotency-key")
+        .map(|header| {
+            header
+                .to_str()
+                .ok()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or_else(|| {
+                    ApiError::BadRequest("Idempotency-Key must be a nonzero UUID".into())
+                })
+        })
+        .transpose()?;
+    tokio::spawn(create_and_start(deployment, payload, key))
+        .await
+        .map_err(|_| {
+            ApiError::BadGateway(
+                "Workspace start interrupted. Check the workspace list before resubmitting.".into(),
+            )
+        })?
+}
+
+async fn create_and_start(
+    deployment: DeploymentImpl,
+    payload: CreateAndStartWorkspaceRequest,
+    key: Option<Uuid>,
+) -> Result<ResponseJson<ApiResponse<WorkspaceStartResult>>, ApiError> {
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&payload)
+                .map_err(|_| ApiError::BadRequest("Invalid start request".into()))?
+        )
+    );
     let CreateAndStartWorkspaceRequest {
         name,
         repos,
@@ -383,10 +438,43 @@ pub async fn create_and_start_workspace(
         ));
     }
 
+    let workspace_id = Uuid::new_v4();
+    let pool = &deployment.db().pool;
+    if let Some(key) = key
+        && let Some((hash, existing)) =
+            workspace_launch::reserve_native(pool, key, &fingerprint, workspace_id).await?
+    {
+        if hash != fingerprint {
+            return Err(ApiError::Conflict("Workspace start request changed".into()));
+        }
+        let session_id:Uuid=sqlx::query_scalar(
+            "SELECT session_id FROM workspace_launch_receipts WHERE workspace_id=?"
+        ).bind(existing).fetch_optional(pool).await?.ok_or_else(||{
+            ApiError::Conflict(format!(
+                "Workspace {existing} creation is incomplete. Check its repositories and session before intervening. Do not resubmit under another key."
+            ))
+        })?;
+        let workspace = Workspace::find_by_id(pool, existing)
+            .await?
+            .ok_or_else(|| ApiError::Conflict("Original workspace no longer available".into()))?;
+        let launch = workspace_launch::status(pool, session_id).await?;
+        let execution_process = match launch.as_ref().and_then(|r| r.execution_id) {
+            Some(id) => ExecutionProcess::find_by_id(pool, id).await?,
+            None => None,
+        };
+        return Ok(ResponseJson(ApiResponse::success(WorkspaceStartResult {
+            workspace,
+            session_id,
+            execution_process,
+            launch,
+        })));
+    }
+
     let mut managed_workspace = deployment
         .workspace_manager()
         .load_managed_workspace(
-            create_workspace_record(&deployment, name, linked_issue.as_ref()).await?,
+            create_workspace_with_id(&deployment, name, linked_issue.as_ref(), workspace_id)
+                .await?,
         )
         .await?;
 
@@ -482,14 +570,46 @@ pub async fn create_and_start_workspace(
     let workspace = managed_workspace.workspace.clone();
     tracing::info!("Created workspace {}", workspace.id);
 
-    let execution_process = deployment
-        .container()
-        .start_workspace(&workspace, executor_config.clone(), workspace_prompt)
+    let queue = deployment.queued_message_service();
+    let (session_id, execution_process) = admission::owner(workspace.id, async {
+        let session = Session::create(
+            pool,
+            &CreateSession {
+                executor: Some(executor_config.executor.to_string()),
+                name: None,
+            },
+            Uuid::new_v4(),
+            workspace.id,
+        )
         .await?;
-
+        if !workspace_launch::accept(
+            pool,
+            queue,
+            &session,
+            DraftFollowUpData {
+                message: workspace_prompt,
+                executor_config: executor_config.clone(),
+            },
+            None,
+        )
+        .await?
+        {
+            return Err(ApiError::Conflict(
+                "Workspace already has pending input".into(),
+            ));
+        }
+        let process = workspace_launch::dispatch(deployment.container(), queue, session.id).await?;
+        Ok::<_, ApiError>((session.id, process))
+    })
+    .await?;
+    let launch = workspace_launch::status(pool, session_id).await?;
     deployment
         .track_if_analytics_allowed(
-            "workspace_created_and_started",
+            if execution_process.is_some() {
+                "workspace_created_and_started"
+            } else {
+                "workspace_launch_pending"
+            },
             serde_json::json!({
                 "executor": &executor_config.executor,
                 "variant": &executor_config.variant,
@@ -498,12 +618,12 @@ pub async fn create_and_start_workspace(
         )
         .await;
 
-    Ok(ResponseJson(ApiResponse::success(
-        CreateAndStartWorkspaceResponse {
-            workspace,
-            execution_process,
-        },
-    )))
+    Ok(ResponseJson(ApiResponse::success(WorkspaceStartResult {
+        workspace,
+        session_id,
+        launch,
+        execution_process,
+    })))
 }
 
 #[cfg(test)]

@@ -1,3 +1,22 @@
+# Workspace launch recovery, December 20
+
+Keep the production backend running. No switch, migration, replacement
+writer or history replay. The approved Dot connector update went live at 11:48:41
+UTC. Its capacity checks protect new issue-workflow requests.
+See [scope and procedure](VK_WORKSPACE_LAUNCH_RECOVERY.md). Keep the
+ordinary-worker pin and original module intact.
+
+Desktop B contains the isolated Linux candidate build of 2e14a1919c4c.
+Server, native MCP and web build checks passed along with 17 Rust tests.
+Real slot readings held a mock dispatch for 7m29s and released it once.
+The connector overlay is separate from that Rust and web source snapshot.
+51 connector tests and 44 checks of the staged adapter passed, including
+reused tests with the installed journal implementation on synthetic data.
+Formatting and Ops checks passed. The incident GET confirmed the existing
+manual execution. Never relaunch either historical exception. The December 1
+reservation needs renewed intent and exact inputs. No historical work was
+enrolled. A live capacity launch and native backend deployment remain outstanding.
+
 # Pickup: finish real qualification, then hand off to the external manager
 
 **Not cutover-ready.** Authoritative goal: complete the combined dedup/packed-reader/

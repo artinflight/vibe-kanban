@@ -453,16 +453,29 @@ export const sessionsApi = {
   },
 };
 
+type WorkspaceStartResult = Omit<
+  CreateAndStartWorkspaceResponse,
+  'execution_process'
+> & {
+  execution_process:
+    | CreateAndStartWorkspaceResponse['execution_process']
+    | null;
+  session_id?: string;
+  launch?: { state: string; detail: string };
+};
+
 // Workspace APIs
 export const workspacesApi = {
   createAndStart: async (
-    data: CreateAndStartWorkspaceRequest
-  ): Promise<CreateAndStartWorkspaceResponse> => {
+    data: CreateAndStartWorkspaceRequest,
+    requestId = crypto.randomUUID()
+  ): Promise<WorkspaceStartResult> => {
     const response = await makeRequest(`/api/workspaces/start`, {
+      headers: { 'Idempotency-Key': requestId },
       method: 'POST',
       body: JSON.stringify(data),
     });
-    return handleApiResponse<CreateAndStartWorkspaceResponse>(response);
+    return handleApiResponse<WorkspaceStartResult>(response);
   },
 
   getAll: async (taskId: string): Promise<Workspace[]> => {

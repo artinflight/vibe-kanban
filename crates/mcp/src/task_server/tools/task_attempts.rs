@@ -1,7 +1,4 @@
-use db::models::requests::{
-    CreateAndStartWorkspaceRequest, CreateAndStartWorkspaceResponse, LinkedIssueInfo,
-    WorkspaceRepoInput,
-};
+use db::models::requests::{CreateAndStartWorkspaceRequest, LinkedIssueInfo, WorkspaceRepoInput};
 use executors::profile::ExecutorConfig;
 use rmcp::{
     ErrorData, handler::server::wrapper::Parameters, model::CallToolResult, schemars, tool,
@@ -22,6 +19,10 @@ struct McpWorkspaceRepoInput {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct StartWorkspaceRequest {
+    #[schemars(
+        description = "Supply one UUID and reuse it for identical retries after a lost response."
+    )]
+    request_id: Option<Uuid>,
     #[schemars(description = "Name for the workspace")]
     name: String,
     #[schemars(
@@ -45,6 +46,15 @@ struct StartWorkspaceRequest {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct StartWorkspaceResponse {
     workspace_id: String,
+    session_id: Option<Uuid>,
+    launch: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct WorkspaceStartResult {
+    workspace: db::models::workspace::Workspace,
+    session_id: Option<Uuid>,
+    launch: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -95,6 +105,7 @@ impl McpServer {
     async fn start_workspace(
         &self,
         Parameters(StartWorkspaceRequest {
+            request_id,
             name,
             prompt,
             executor,
@@ -194,10 +205,14 @@ impl McpServer {
         };
 
         let create_and_start_url = self.url("/api/workspaces/start");
-        let create_and_start_response: CreateAndStartWorkspaceResponse = match self
+        let create_and_start_response: WorkspaceStartResult = match self
             .send_json(
                 self.client
                     .post(&create_and_start_url)
+                    .header(
+                        "Idempotency-Key",
+                        request_id.unwrap_or_else(Uuid::new_v4).to_string(),
+                    )
                     .json(&create_and_start_payload),
             )
             .await
@@ -217,6 +232,8 @@ impl McpServer {
 
         let response = StartWorkspaceResponse {
             workspace_id: create_and_start_response.workspace.id.to_string(),
+            session_id: create_and_start_response.session_id,
+            launch: create_and_start_response.launch,
         };
 
         McpServer::success(&response)

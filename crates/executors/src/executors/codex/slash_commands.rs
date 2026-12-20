@@ -71,6 +71,69 @@ impl Codex {
         session_id: Option<&str>,
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
+        if let Some(objective) = prompt.strip_prefix("/goal-stage ") {
+            let objective = objective.trim().to_owned();
+            if session_id.is_some()
+                || objective.is_empty()
+                || objective.chars().count() > 4000
+                || !crate::capacity::first_run::enabled()
+                || self.cmd.env.as_ref().is_some_and(|e| !e.is_empty())
+                || self
+                    .cmd
+                    .additional_params
+                    .as_ref()
+                    .is_some_and(|args| !args.is_empty())
+            {
+                return Err(ExecutorError::Io(std::io::Error::other(
+                    "Staging requires a new Codex session, a valid objective, an approved launcher and enabled scheduled first runs",
+                )));
+            }
+            crate::capacity::policy::verify_launcher(
+                self.cmd.base_command_override.as_deref(),
+                &Self::base_command(),
+            )?;
+            let mut env = env.clone();
+            env.staging_paused_goal = true;
+            let mut params = self.build_thread_start_params(current_dir);
+            params.dynamic_tools = None;
+            let parts = self.build_command_builder()?.build_initial()?;
+            return self
+                .spawn_app_server(current_dir, parts, &env, move |client, exit| async move {
+                    // A new native thread has no goal to resume. This control path does
+                    // not register a steerable thread, install delegation or start a turn.
+                    let thread = client.thread_start(params).await?.thread.id;
+                    client
+                        .goal_request(
+                            "thread/goal/set",
+                            json!({"threadId":thread,"status":"paused","objective":objective}),
+                        )
+                        .await?;
+                    let readback = client
+                        .goal_request("thread/goal/get", json!({"threadId":thread}))
+                        .await?;
+                    if readback
+                        .pointer("/goal/status")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("paused")
+                        || readback
+                            .pointer("/goal/objective")
+                            .and_then(serde_json::Value::as_str)
+                            != Some(&objective)
+                    {
+                        return Err(ExecutorError::Io(std::io::Error::other(
+                            "Paused goal identity could not be verified",
+                        )));
+                    }
+                    log_event_raw(
+                        client.log_writer(),
+                        "Objective saved paused for supervised capacity enrollment.".into(),
+                    )
+                    .await?;
+                    exit.send_exit_signal(ExecutorExitResult::Success).await;
+                    Ok(())
+                })
+                .await;
+        }
         if let Some(command) = CodexSlashCommand::parse(prompt) {
             return match command {
                 CodexSlashCommand::Goal { .. } => {

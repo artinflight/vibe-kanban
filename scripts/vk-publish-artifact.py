@@ -97,12 +97,16 @@ def publish(path, api_base, public_origin, receipts, label=None, download=False,
         raise ValueError("Stored attachment did not match the source; no link delivered")
     if hashlib.sha256(request(public_origin + api_path, context=context)).hexdigest() != digest:
         raise ValueError("Operator-facing attachment did not match; no link delivered")
-    query = urllib.parse.urlencode({"id": file_id, "name": path.name, "v": "1"})
-    url = public_origin + ("/vk-artifact-viewer.html?" + query if html else api_path)
+    query = urllib.parse.urlencode({"id": file_id, "name": path.name, "v": "2", "workspace": workspace_id})
+    if not html:
+        download_page = request(public_origin + "/vk-artifact-download.html", context=context)
+        if b"vk-artifact-download-v1" not in download_page:
+            raise ValueError("The public origin does not have the named attachment download page")
+    url = public_origin + ("/vk-artifact-viewer.html?" + query if html else "/vk-artifact-download.html?" + query)
     text = (label or path.name).replace("\n", " ").replace("\r", " ")
     for char in ("\\", "[", "]"):
         text = text.replace(char, "\\" + char)
-    record.update({"url": url, "markdown": f"[{text}]({url})", "mode": "html-preview" if html else "download", "verified": True})
+    record.update({"url": url, "markdown": f"[{text}]({url})", "mode": "html-preview" if html else "named-download", "verified": True})
     save_receipt(receipt, record)
     return record
 

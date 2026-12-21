@@ -21,8 +21,12 @@ Publish only the explicit intended deliverable. No directory is shared.
 
 The helper uploads through the running VK attachment API, verifies the stored
 and operator-facing bytes against SHA256, and returns an HTTP(S) Markdown link.
-HTML opens in `/vk-artifact-viewer.html`; other files use the native download
-endpoint. `--download` requests the original HTML instead of a preview.
+HTML opens in `/vk-artifact-viewer.html`; other files open the named download
+page. `--download` requests the original HTML instead of a preview.
+Use the top-right × to close either page and return to Vibe. Version 2 links
+include the workspace UUID for direct entry when there is no previous Vibe page.
+Re-publish the same file from the same session to refresh a cached version 1
+link without duplicating the upload.
 The source file and original conversation remain unchanged.
 The existing `VK_WORKSPACE_ID` and `VK_SESSION_ID` scope the upload to its task,
 so it is retained as a workspace attachment rather than an orphan. Outside a

@@ -39,6 +39,8 @@ class Publication(unittest.TestCase):
                 self.end_headers()
                 if self.path == "/vk-artifact-viewer.html":
                     self.wfile.write(b"vk-artifact-viewer-v1" if owner.viewer else b"SPA fallback")
+                elif self.path == "/vk-artifact-download.html":
+                    self.wfile.write(b"vk-artifact-download-v1")
                 else:
                     self.wfile.write(b"wrong file" if owner.bad_bytes else owner.payload)
 
@@ -71,7 +73,7 @@ class Publication(unittest.TestCase):
         result = self.publish(label="Frame-by-frame review")
         self.assertTrue(result["verified"])
         self.assertEqual(result["mode"], "html-preview")
-        self.assertEqual(result["markdown"], "[Frame-by-frame review](" + self.origin + "/vk-artifact-viewer.html?id=" + FILE_ID + "&name=review.html&v=1)")
+        self.assertEqual(result["markdown"], "[Frame-by-frame review](" + self.origin + "/vk-artifact-viewer.html?id=" + FILE_ID + "&name=review.html&v=2&workspace=" + WORKSPACE_ID + ")")
         self.assertIn(self.payload, self.server.request_body)
         self.assertEqual(self.server.upload_path, f"/api/workspaces/{WORKSPACE_ID}/attachments/upload?session_id={SESSION_ID}")
         self.assertEqual(self.publish()["attachment_id"], FILE_ID)
@@ -80,8 +82,8 @@ class Publication(unittest.TestCase):
     def test_download_does_not_need_html_viewer(self):
         self.viewer = False
         result = self.publish(download=True)
-        self.assertEqual(result["url"], self.origin + "/api/attachments/" + FILE_ID + "/file")
-        self.assertEqual(result["mode"], "download")
+        self.assertEqual(result["url"], self.origin + "/vk-artifact-download.html?id=" + FILE_ID + "&name=review.html&v=2&workspace=" + WORKSPACE_ID)
+        self.assertEqual(result["mode"], "named-download")
 
     def test_wrong_stored_bytes_deliver_no_link_and_retry_reuses_id(self):
         self.bad_bytes = True

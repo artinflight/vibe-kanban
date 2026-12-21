@@ -12,7 +12,10 @@ const requests = [];
 const report = `<!doctype html><h1>Frame review</h1><button onclick="document.querySelector('h1').textContent='Next frame'">Next</button><button onclick="location.href='https://escape.invalid/report'">Escape</button><script>try { parent.document.body.dataset.leaked='yes'; } catch { window.parentBlocked=true; } fetch('/api/should-never-be-called',{method:'POST'}).catch(()=>{});</script>`;
 const server = createServer((req, res) => {
   requests.push([req.method, req.url]);
-  if (req.url.startsWith('/vk-artifact-viewer.html')) {
+  if (req.url.startsWith('/workspaces/')) {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end('<a href="/vk-artifact-viewer.html?id=bad">viewer</a><a href="/vk-artifact-download.html?id=bad">download</a>');
+  } else if (req.url.startsWith('/vk-artifact-viewer.html')) {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     res.end(viewer);
   } else if (req.url.startsWith('/vk-artifact-download.html')) {
@@ -94,6 +97,20 @@ try {
       .getByText('This download link has an invalid attachment ID or filename.')
       .waitFor();
     assert.equal(await page.getByRole('button').isDisabled(), true);
+    for (const kind of ['viewer', 'download']) {
+      const url = `${origin}/vk-artifact-${kind}.html?id=bad&workspace=${id}`;
+      await page.goto(url);
+      const exit = page.getByRole('link', { name: 'Close and return to Vibe' });
+      const box = await exit.boundingBox();
+      assert.ok(box && box.width >= 44 && box.x + box.width <= width);
+      await exit.click();
+      await page.waitForURL(`${origin}/workspaces/${id}`);
+      await page.getByRole('link', { name: kind }).click();
+      await exit.click();
+      await page.waitForURL(`${origin}/workspaces/${id}`);
+      await page.goto(url.replace(id, 'https://escape.invalid/'));
+      assert.equal(await exit.getAttribute('href'), '/');
+    }
     await page.close();
     console.log(
       `PASS report isolation, named downloads and invalid-link handling at ${width}px`,

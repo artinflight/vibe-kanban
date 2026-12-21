@@ -22,17 +22,19 @@
         flex-direction: column;
       }
       header {
-        display: flex;
-        gap: 12px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 4px 12px;
         align-items: center;
-        flex-wrap: wrap;
-        padding: 12px;
+        padding: max(8px, env(safe-area-inset-top)) 12px 8px;
         border-bottom: 1px solid;
       }
       h1 {
         font-size: 16px;
         margin: 0;
-        overflow-wrap: anywhere;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       p {
         margin: 12px;
@@ -46,13 +48,52 @@
       [hidden] {
         display: none !important;
       }
+
+      #close {
+        display: grid;
+        place-items: center;
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        background: #146d86;
+        color: white;
+        text-decoration: none;
+        font: 30px/1 system-ui, sans-serif;
+      }
+      #close:hover, #close:focus-visible { background: #09485b; }
+      #close { grid-column: 2; grid-row: 1 / 3; }
+      #download { justify-self: start; }
     </style>
   </head>
   <body>
     <header>
       <h1 id="name">VK report</h1>
       <a id="download" hidden>Download original</a>
+      <a id="close" href="/" aria-label="Close and return to Vibe" title="Return to Vibe">×</a>
     </header>
+    <script>
+      // Keep the exit outside attachment content and available even on load errors.
+      (() => {
+        const exit = document.getElementById('close');
+        const workspace = new URLSearchParams(location.search).get('workspace');
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspace)) {
+          exit.href = '/workspaces/' + workspace;
+        }
+        exit.onclick = (event) => {
+          event.preventDefault();
+          const fromVibe = document.referrer.startsWith(location.origin + '/');
+          if (fromVibe && history.length > 1) {
+            history.back();
+          } else if (window.opener || (fromVibe && history.length === 1)) {
+            window.close();
+            // Mobile browsers may decline window.close().
+            setTimeout(() => location.replace(exit.href), 250);
+          } else {
+            location.replace(exit.href);
+          }
+        };
+      })();
+    </script>
     <p id="status" role="status">Loading report…</p>
     <iframe
       title="Report preview"

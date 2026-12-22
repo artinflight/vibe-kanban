@@ -391,35 +391,42 @@ impl CodingAgentTurn {
         Ok(())
     }
 
-    /// Mark a completed coding agent turn as unseen by execution process ID.
-    ///
-    /// This is used when the user viewed a workspace while the agent was still
-    /// running. The turn should become reviewable again once a final summary
-    /// exists, but only for successful completions.
-    pub async fn mark_completed_unseen_by_execution_process_id(
+    /// A checkpoint is system metadata, not another assistant reply. Append to
+    /// the current summary under the writer lock so a concurrent edit survives.
+    pub async fn append_checkpoint(
         pool: &SqlitePool,
         execution_process_id: Uuid,
+        message: &str,
     ) -> Result<(), sqlx::Error> {
-        let now = Utc::now();
-        sqlx::query(
+        let suffix = format!("\n\n[Automatic GitHub checkpoint]\n{message}");
+        let mut tx = pool.begin().await?;
+        // SQLite RETURNING reports values before the reviewed_message_changed
+        // AFTER trigger. Restore only rows it just changed, before committing.
+        let rows = sqlx::query_as::<_, (Uuid, bool)>(
             r#"UPDATE coding_agent_turns
-               SET seen = 0, updated_at = ?
-               WHERE execution_process_id = ?
-                 AND seen = 1
-                 AND EXISTS (
-                   SELECT 1
-                   FROM execution_processes ep
-                   WHERE ep.id = coding_agent_turns.execution_process_id
-                     AND ep.run_reason = 'codingagent'
-                     AND ep.status = 'completed'
-                 )"#,
+               SET summary = CASE WHEN substr(summary, -length(?1)) = ?1
+                                  THEN summary ELSE coalesce(summary, '') || ?1 END,
+                   updated_at = ?2
+               WHERE execution_process_id = ?3
+               RETURNING id, seen"#,
         )
-        .bind(now)
+        .bind(suffix)
+        .bind(Utc::now())
         .bind(execution_process_id)
-        .execute(pool)
+        .fetch_all(&mut *tx)
         .await?;
-
-        Ok(())
+        if rows.is_empty() {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        for (id, seen) in rows {
+            if seen {
+                sqlx::query("UPDATE coding_agent_turns SET seen = 1 WHERE id = ? AND seen = 0")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await
     }
 
     /// Mark all coding agent turns for a workspace as seen
@@ -745,85 +752,103 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completed_coding_agent_turns_are_marked_unseen_by_uuid_blob() {
+    async fn completion_and_late_checkpoints_respect_reads() {
+        use crate::models::execution_process::{ExecutionProcess, ExecutionProcessStatus::*};
+
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
-            .expect("create in-memory sqlite pool");
-
-        sqlx::query(
-            r#"
-            CREATE TABLE execution_processes (
-                id BLOB PRIMARY KEY,
-                run_reason TEXT NOT NULL,
-                status TEXT NOT NULL
-            );
-
-            CREATE TABLE coding_agent_turns (
-                execution_process_id BLOB NOT NULL,
-                seen INTEGER NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            "#,
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE execution_processes (
+                id BLOB PRIMARY KEY, run_reason TEXT, status TEXT, exit_code INTEGER, completed_at TEXT
+             );
+             CREATE TABLE coding_agent_turns (
+                id BLOB PRIMARY KEY, execution_process_id BLOB, summary TEXT, agent_message_id TEXT,
+                seen INTEGER NOT NULL, updated_at TEXT
+             );",
         )
         .execute(&pool)
         .await
-        .expect("create test schema");
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/20261007190000_workspace_report_receipts.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
 
-        let completed_coding_id = Uuid::new_v4();
-        let running_coding_id = Uuid::new_v4();
-        let completed_setup_id = Uuid::new_v4();
-
-        for (id, run_reason, status) in [
-            (completed_coding_id, "codingagent", "completed"),
-            (running_coding_id, "codingagent", "running"),
-            (completed_setup_id, "setupscript", "completed"),
+        let coding = Uuid::new_v4();
+        for (id, reason, status, expected) in [
+            (coding, "codingagent", Completed, 0),
+            (Uuid::new_v4(), "codingagent", Failed, 1),
+            (Uuid::new_v4(), "codingagent", Killed, 1),
+            (Uuid::new_v4(), "setupscript", Completed, 1),
         ] {
             sqlx::query(
-                r#"INSERT INTO execution_processes (id, run_reason, status)
-                   VALUES (?, ?, ?)"#,
+                "INSERT INTO execution_processes (id,run_reason,status) VALUES (?,?,'running')",
             )
             .bind(id)
-            .bind(run_reason)
-            .bind(status)
+            .bind(reason)
             .execute(&pool)
             .await
-            .expect("insert execution process");
-
-            sqlx::query(
-                r#"INSERT INTO coding_agent_turns (execution_process_id, seen, updated_at)
-                   VALUES (?, 1, 'before')"#,
-            )
-            .bind(id)
-            .execute(&pool)
-            .await
-            .expect("insert coding agent turn");
+            .unwrap();
+            sqlx::query("INSERT INTO coding_agent_turns (id,execution_process_id,summary,seen) VALUES (?,?, 'reply',1)")
+                .bind(Uuid::new_v4()).bind(id).execute(&pool).await.unwrap();
+            ExecutionProcess::update_completion(&pool, id, status, Some(0))
+                .await
+                .unwrap();
+            assert_eq!(seen_for(&pool, id).await, expected);
         }
 
-        CodingAgentTurn::mark_completed_unseen_by_execution_process_id(&pool, completed_coding_id)
+        CodingAgentTurn::append_checkpoint(&pool, coding, "pending")
             .await
-            .expect("mark completed coding turn unseen");
-        CodingAgentTurn::mark_completed_unseen_by_execution_process_id(&pool, running_coding_id)
+            .unwrap();
+        assert_eq!(seen_for(&pool, coding).await, 0);
+        sqlx::query("UPDATE coding_agent_turns SET seen=1 WHERE execution_process_id=?")
+            .bind(coding)
+            .execute(&pool)
             .await
-            .expect("ignore running coding turn");
-        CodingAgentTurn::mark_completed_unseen_by_execution_process_id(&pool, completed_setup_id)
+            .unwrap();
+        ExecutionProcess::update_completion(&pool, coding, Completed, Some(0))
             .await
-            .expect("ignore completed non-coding turn");
+            .unwrap();
+        assert_eq!(seen_for(&pool, coding).await, 1);
+        for _ in 0..2 {
+            CodingAgentTurn::append_checkpoint(&pool, coding, "verified")
+                .await
+                .unwrap();
+            assert_eq!(seen_for(&pool, coding).await, 1);
+        }
+        let summary: String = sqlx::query_scalar(
+            "SELECT summary FROM coding_agent_turns WHERE execution_process_id=?",
+        )
+        .bind(coding)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            summary,
+            "reply\n\n[Automatic GitHub checkpoint]\npending\n\n[Automatic GitHub checkpoint]\nverified"
+        );
 
-        let completed_seen = seen_for(&pool, completed_coding_id).await;
-        let running_seen = seen_for(&pool, running_coding_id).await;
-        let setup_seen = seen_for(&pool, completed_setup_id).await;
-
-        assert_eq!(completed_seen, 0);
-        assert_eq!(running_seen, 1);
-        assert_eq!(setup_seen, 1);
-
-        CodingAgentTurn::mark_unseen_by_execution_process_id(&pool, running_coding_id)
+        CodingAgentTurn::mark_unseen_by_execution_process_id(&pool, coding)
             .await
-            .expect("mark running coding turn unseen by uuid");
-
-        assert_eq!(seen_for(&pool, running_coding_id).await, 0);
+            .unwrap();
+        CodingAgentTurn::append_checkpoint(&pool, coding, "verified")
+            .await
+            .unwrap();
+        assert_eq!(seen_for(&pool, coding).await, 0);
+        sqlx::query("UPDATE coding_agent_turns SET seen=1 WHERE execution_process_id=?")
+            .bind(coding)
+            .execute(&pool)
+            .await
+            .unwrap();
+        CodingAgentTurn::update_summary(&pool, coding, "different reply")
+            .await
+            .unwrap();
+        assert_eq!(seen_for(&pool, coding).await, 0);
     }
 
     async fn seen_for(pool: &sqlx::SqlitePool, execution_process_id: Uuid) -> i64 {

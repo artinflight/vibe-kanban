@@ -3783,3 +3783,16 @@ VK_WORKSPACE_LAUNCH_RECOVERY.md. The running services are unchanged.
 Backend PID unchanged and all six active execution units preserved. Live
 MCP receipt checks confirmed review guidance on the manual launch and no
 replay of either exception. Native backend changes remain undeployed.
+
+## 2026-12-22 — Preserve workspace reads through finalization
+
+Successful coding turns reopen once at completion. Later Git checkpoint
+metadata preserves read state, including manual unread. Actual reply edits
+still reopen. Regression coverage lives in coding_agent_turn.rs.
+
+Green rollout note: the old running writer has temporary SQLite compatibility
+triggers. Before switching writers, rehearse removal on a fresh copy using the
+verified install and rollback pair from workspace commit f4b2ac689. Retain
+the existing status trigger, restore the original reviewed_message_changed
+trigger and remove only vk_5fcf_preserve_read for the new writer. Reapply
+compatibility on rollback to the old writer. This merge does not deploy.

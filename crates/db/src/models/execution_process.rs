@@ -474,6 +474,23 @@ impl ExecutionProcess {
             Some(Utc::now())
         };
 
+        // A read while running does not cover completion. Publish that unread
+        // transition atomically with status, never from later cleanup or retries.
+        let mut tx = pool.begin().await?;
+        if matches!(status, ExecutionProcessStatus::Completed) {
+            sqlx::query(
+                r#"UPDATE coding_agent_turns SET seen = 0, updated_at = ?1
+                   WHERE execution_process_id = ?2 AND seen = 1
+                     AND EXISTS (SELECT 1 FROM execution_processes
+                                 WHERE id = ?2 AND run_reason = 'codingagent'
+                                   AND status = 'running')"#,
+            )
+            .bind(completed_at)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
         sqlx::query!(
             r#"UPDATE execution_processes
                SET status = $1, exit_code = $2, completed_at = $3
@@ -483,8 +500,9 @@ impl ExecutionProcess {
             completed_at,
             id
         )
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         if let Some(at) = completed_at
             && std::env::var_os("VK_ROUTING_EVENTS_FILE").is_some()

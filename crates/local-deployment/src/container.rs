@@ -617,41 +617,22 @@ impl LocalContainerService {
         };
         let message = crate::turn_preservation::message(&report);
         // Preserve the executor outcome separately. A successful agent may still have blocked Git preservation.
-        let turn =
-            CodingAgentTurn::find_by_execution_process_id(&self.db.pool, ctx.execution_process.id)
-                .await;
-        let report = if let Ok(Some(turn)) = turn {
-            let marker = "\n\n[Automatic GitHub checkpoint]\n";
-            let original = turn.summary.as_deref().unwrap_or("");
-            let suffix = format!("{marker}{message}");
-            let summary = if original.ends_with(&suffix) {
-                original.to_string()
-            } else {
-                format!("{original}{suffix}")
-            };
-            if CodingAgentTurn::update_summary(&self.db.pool, turn.execution_process_id, &summary)
-                .await
-                .is_err()
-            {
+        let report = match CodingAgentTurn::append_checkpoint(
+            &self.db.pool,
+            ctx.execution_process.id,
+            &message,
+        )
+        .await
+        {
+            Ok(()) => report,
+            Err(error) => {
+                tracing::warn!(%error, "Could not persist checkpoint status");
                 crate::turn_preservation::blocked(
                     &ctx.workspace.id.to_string(),
                     &ctx.execution_process.id.to_string(),
                     "could not persist preservation status in turn summary",
                 )
-            } else {
-                let _ = CodingAgentTurn::mark_completed_unseen_by_execution_process_id(
-                    &self.db.pool,
-                    turn.execution_process_id,
-                )
-                .await;
-                report
             }
-        } else {
-            crate::turn_preservation::blocked(
-                &ctx.workspace.id.to_string(),
-                &ctx.execution_process.id.to_string(),
-                "missing or unreadable coding turn summary",
-            )
         };
         if !crate::turn_preservation::verified(&report)
             && !crate::turn_preservation::awaiting_policy(&report)
@@ -1138,6 +1119,10 @@ impl LocalContainerService {
                 // Durable admission, rather than the current flag, determines whether
                 // this owner needs observation (also covers flags changed mid-turn).
                 container.observe_completed_turn(exec_id).await;
+                // Persist the reply before clients can acknowledge a settled turn.
+                if let Err(e) = container.update_executor_session_summary(&exec_id).await {
+                    tracing::warn!("Failed to update executor session summary: {}", e);
+                }
                 if !ExecutionProcess::was_stopped(&db.pool, exec_id).await
                     && let Err(e) =
                         ExecutionProcess::update_completion(&db.pool, exec_id, status, exit_code)
@@ -1149,10 +1134,6 @@ impl LocalContainerService {
             .await;
 
             if let Ok(ctx) = ExecutionProcess::load_context(&db.pool, exec_id).await {
-                // Update executor session summary if available
-                if let Err(e) = container.update_executor_session_summary(&exec_id).await {
-                    tracing::warn!("Failed to update executor session summary: {}", e);
-                }
                 // A retained scheduled owner cannot fall back to the legacy end/commit
                 // hook when scheduling is disabled during its execution or rollback.
                 let scheduled_sync = ctx.execution_process.run_reason
@@ -1253,11 +1234,6 @@ impl LocalContainerService {
                 if preservation_blocked {
                     tracing::warn!(workspace = %ctx.workspace.id,
                         "Turn remains blocked on Git preservation; chained actions and cleanup withheld");
-                    let _ = CodingAgentTurn::mark_completed_unseen_by_execution_process_id(
-                        &db.pool,
-                        ctx.execution_process.id,
-                    )
-                    .await;
                 } else {
                     container.notify_agent_turn_completion(&ctx).await;
                 }
@@ -1344,55 +1320,14 @@ impl LocalContainerService {
                         if queued_follow_up_outcome.should_finalize() {
                             container.finalize_task(&ctx).await;
                         }
-                        if queued_follow_up_outcome.should_finalize()
-                            && let Err(e) =
-                                CodingAgentTurn::mark_completed_unseen_by_execution_process_id(
-                                    &db.pool,
-                                    ctx.execution_process.id,
-                                )
-                                .await
-                        {
-                            tracing::warn!(
-                                "Failed to mark coding agent turn unseen for execution {}: {}",
-                                ctx.execution_process.id,
-                                e
-                            );
-                        }
                         already_finalized = true;
                     }
                 }
 
                 if !preservation_blocked && !already_finalized && container.should_finalize(&ctx) {
-                    let has_chained_follow_up = ctx
-                        .execution_process
-                        .executor_action()
-                        .ok()
-                        .and_then(|action| action.next_action())
-                        .is_some();
                     let queued_follow_up_outcome = container.consume_queued_follow_up(&ctx).await;
                     if queued_follow_up_outcome.should_finalize() {
                         container.finalize_task(&ctx).await;
-                    }
-
-                    let should_mark_turn_unseen = matches!(
-                        ctx.execution_process.run_reason,
-                        ExecutionProcessRunReason::CodingAgent
-                    ) && !has_chained_follow_up
-                        && !matches!(queued_follow_up_outcome, QueuedFollowUpOutcome::Started);
-
-                    if should_mark_turn_unseen
-                        && let Err(e) =
-                            CodingAgentTurn::mark_completed_unseen_by_execution_process_id(
-                                &db.pool,
-                                ctx.execution_process.id,
-                            )
-                            .await
-                    {
-                        tracing::warn!(
-                            "Failed to mark coding agent turn unseen for execution {}: {}",
-                            ctx.execution_process.id,
-                            e
-                        );
                     }
                 }
 

@@ -1,3 +1,13 @@
+# Codex model picker, December 23
+
+The live picker shows GPT-6 Luna, GPT-6.1 Terra, and the CLI descriptions.
+The signed-in model catalog and live selection tests passed. Astra Medium is
+the default preset. The live release used the incumbent frontend source with
+two reviewed picker changes. Activation, browser checks, and the verified
+Desktop B rollback are recorded in `/mnt/vk-storage/vk-luna-terra-20261223`.
+The earlier Astra runtime rollout is recorded in
+`/mnt/vk-storage/vk-gpt63-models-20261213`.
+
 # Workspace launch recovery, December 20
 
 Keep the production backend running. No switch, migration, replacement

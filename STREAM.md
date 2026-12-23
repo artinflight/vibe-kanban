@@ -1,3 +1,9 @@
+# Codex model picker
+
+Add GPT-6.3 Astra, GPT-6.1 Terra, and GPT-6 Luna to the Codex picker. Keep
+Astra Medium as the default, show the CLI descriptions, and preserve saved
+chat and draft selections.
+
 # Workspace launch recovery on vk/19e2-vk-workspace-lau
 
 Restore durable first-turn admission and capacity handling through the existing

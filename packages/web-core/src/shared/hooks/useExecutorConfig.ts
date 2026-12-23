@@ -9,6 +9,7 @@ import { getVariantOptions } from '@/shared/lib/executor';
 import { usePresetOptions } from '@/shared/hooks/usePresetOptions';
 import {
   DEFAULT_CODEX_MODEL_ID,
+  DEFAULT_CODEX_REASONING_ID,
   applyFrontendCodexDefault,
 } from '@/shared/lib/codexModelSelector';
 
@@ -35,11 +36,14 @@ const DEFAULT_CODEX_OVERRIDES: Partial<ExecutorConfig> = {
 
 export function getDefaultExecutorOverride(
   executor: BaseCodingAgent,
-  field: (typeof OVERRIDE_FIELDS)[number]
+  field: (typeof OVERRIDE_FIELDS)[number],
+  modelId?: string | null
 ): ExecutorConfig[(typeof OVERRIDE_FIELDS)[number]] | undefined {
-  return executor === BaseCodingAgent.CODEX
-    ? DEFAULT_CODEX_OVERRIDES[field]
-    : undefined;
+  if (executor !== BaseCodingAgent.CODEX) return undefined;
+  if (field === 'reasoning_id' && modelId === DEFAULT_CODEX_MODEL_ID) {
+    return DEFAULT_CODEX_REASONING_ID;
+  }
+  return DEFAULT_CODEX_OVERRIDES[field];
 }
 
 /**
@@ -162,6 +166,10 @@ function useEffectiveOverrides(
         ) === profileKey
       : false;
 
+    const defaultCodexVariant =
+      effectiveExecutor === BaseCodingAgent.CODEX &&
+      (resolvedVariant === null || resolvedVariant === 'DEFAULT');
+
     const resolved: ExecutorConfig = {
       executor: effectiveExecutor,
       variant: resolvedVariant,
@@ -197,19 +205,39 @@ function useEffectiveOverrides(
       const lastUsedModelMatches =
         !modelMustMatch || lastUsedConfig?.model_id === resolved.model_id;
 
+      const draftValue =
+        scratchMatches && scratchModelMatches
+          ? scratchConfig?.[field]
+          : undefined;
+      const savedDraftSelection =
+        isNewSession &&
+        defaultCodexVariant &&
+        (field === 'model_id' || modelMustMatch) &&
+        draftValue != null;
+      const presetValue =
+        defaultCodexVariant &&
+        modelMustMatch &&
+        resolved.model_id !== DEFAULT_CODEX_MODEL_ID
+          ? undefined
+          : presetOptions?.[field];
+
       const value =
         field in userSelections
           ? userSelections[field]
-          : preferPresetOverrides && presetOptions?.[field] !== undefined
-            ? presetOptions[field]
-            : ((scratchMatches && scratchModelMatches
-                ? scratchConfig?.[field]
-                : undefined) ??
-              (lastUsedMatches && lastUsedModelMatches
-                ? lastUsedConfig?.[field]
-                : undefined) ??
-              (variantWasUserSelected ? presetOptions?.[field] : undefined) ??
-              getDefaultExecutorOverride(effectiveExecutor, field));
+          : savedDraftSelection
+            ? draftValue
+            : preferPresetOverrides && presetValue !== undefined
+              ? presetValue
+              : (draftValue ??
+                (lastUsedMatches && lastUsedModelMatches
+                  ? lastUsedConfig?.[field]
+                  : undefined) ??
+                (variantWasUserSelected ? presetValue : undefined) ??
+                getDefaultExecutorOverride(
+                  effectiveExecutor,
+                  field,
+                  resolved.model_id
+                ));
       if (value !== undefined) {
         (resolved as Record<string, unknown>)[field] = value;
       }

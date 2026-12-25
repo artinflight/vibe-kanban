@@ -14,7 +14,7 @@ if (
   throw new Error(
     'Set VK_TEST_OUTPUT on mounted SSD, PLAYWRIGHT_MODULE, CHROMIUM_PATH, and VK_TEST_BASE (preview) or VK_TEST_DIST (immutable build)'
   );
-const origin = base ?? 'http://fixture.invalid';
+const origin = base ?? 'https://fixture.invalid';
 const wid = '00000000-0000-4000-8000-000000000010',
   sid = '00000000-0000-4000-8000-000000000020';
 const ws = {
@@ -80,6 +80,95 @@ const info = {
     relay_enabled: false,
   },
 };
+async function checkDraftLayout(page, editor, width) {
+  const desktop = width >= 768;
+  if (desktop) await page.setViewportSize({ width: 1920, height: 844 });
+
+  const composer = page.locator('[data-chatbox-container="true"]');
+  const transcript = page.locator('main .overflow-y-auto.scrollbar-none');
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  await transcript.waitFor();
+  await page
+    .getByText('Fixture report paragraph 24', { exact: true })
+    .waitFor();
+  const isAtBottom = (el) =>
+    el.scrollHeight > el.clientHeight &&
+    Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
+  await page.waitForFunction(isAtBottom, await transcript.elementHandle());
+
+  const isSideBySide = async () => {
+    const chat = await transcript.boundingBox();
+    const reply = await composer.boundingBox();
+    return reply.x >= chat.x + chat.width - 1;
+  };
+  assert.equal(await isSideBySide(), desktop);
+
+  await editor.fill('Draft line 1');
+  const shortHeight = (await transcript.boundingBox()).height;
+  for (let line = 2; line <= 4; line++) {
+    await editor.press('Enter');
+    await page.keyboard.insertText(`Draft line ${line}`);
+  }
+  const fourLines = await editor.evaluate((el) => ({
+    height: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+  }));
+  assert.equal(fourLines.height, fourLines.scrollHeight);
+  await page.waitForFunction(isAtBottom, await transcript.elementHandle());
+
+  for (let line = 5; line <= 24; line++) {
+    await editor.press('Enter');
+    await page.keyboard.insertText(`Draft line ${line}`);
+  }
+  assert.equal(await isSideBySide(), desktop);
+  await send.scrollIntoViewIfNeeded();
+  const sendBox = await send.boundingBox();
+  assert.ok(sendBox.y >= 0 && sendBox.y + sendBox.height <= 844);
+  if (width < 768) {
+    assert.ok(Math.abs(fourLines.height - 4 * fourLines.lineHeight) <= 1);
+    const longDraft = await editor.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return { height: el.clientHeight, scrollTop: el.scrollTop };
+    });
+    assert.equal(longDraft.height, fourLines.height);
+    assert.ok(longDraft.scrollTop > 0, 'Long mobile drafts scroll internally');
+    await editor.fill('Draft text with wrapping. '.repeat(24));
+    assert.equal(
+      await editor.evaluate((el) => el.clientHeight),
+      fourLines.height,
+      'Wrapped text uses the same four-line limit'
+    );
+  }
+
+  if (desktop) {
+    assert.equal((await transcript.boundingBox()).height, shortHeight);
+    const draft = await editor.innerText();
+    await editor.focus();
+    await page.setViewportSize({ width: 1100, height: 844 });
+    assert.equal(await isSideBySide(), false);
+    assert.equal(await editor.innerText(), draft);
+    assert.ok(await editor.evaluate((el) => document.activeElement === el));
+    await page.setViewportSize({ width: 1920, height: 844 });
+    assert.equal(await isSideBySide(), true);
+    assert.equal(await editor.innerText(), draft);
+    assert.equal((await transcript.boundingBox()).height, shortHeight);
+  }
+  await transcript.hover();
+  await page.mouse.wheel(0, -300);
+  const jump = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+  await jump.waitFor();
+  await editor.fill('A shorter draft');
+  await jump.waitFor();
+  await jump.click();
+  await page.waitForFunction(isAtBottom, await transcript.elementHandle());
+  if (desktop) await page.setViewportSize({ width, height: 844 });
+  console.log('PASS draft layout', desktop ? '1920 → 1100 → 1920' : width);
+}
+
 const { chromium: testChromium } = await import(process.env.PLAYWRIGHT_MODULE);
 const browser = await testChromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
@@ -152,6 +241,13 @@ try {
           next_action: null,
         },
       };
+      const sessionProcess =
+        mode === 'new' ||
+        (mode === 'existing' && process.env.VK_EXPECT_BUG === '1')
+          ? null
+          : mode === 'running'
+            ? proc
+            : { ...proc, status: 'completed', completed_at: ws.created_at };
       const submissions = () =>
         writes.filter(
           (w) =>
@@ -249,7 +345,28 @@ try {
             if (r.method() === 'DELETE') scratches.delete(p);
             publishScratch(p);
             data = scratches.get(p) ?? null;
-          } else if (p === `/api/execution-processes/${proc.id}`) data = proc;
+          } else if (p === `/api/execution-processes/${proc.id}`)
+            data = sessionProcess;
+          else if (p === `/api/execution-processes/${proc.id}/log-history`)
+            data = {
+              entries: [
+                {
+                  index: 0,
+                  entry: {
+                    type: 'NORMALIZED_ENTRY',
+                    content: {
+                      timestamp: ws.created_at,
+                      entry_type: { type: 'assistant_message' },
+                      content: Array.from(
+                        { length: 24 },
+                        (_, index) => `Fixture report paragraph ${index + 1}`
+                      ).join('\n\n'),
+                    },
+                  },
+                },
+              ],
+              next_before: null,
+            };
           else if (p.includes('subagent')) data = [];
           else if (p.includes('preset-options'))
             data = {
@@ -297,7 +414,9 @@ try {
           };
         else if (u.pathname.includes('execution-processes/stream/session'))
           data = {
-            execution_processes: mode === 'running' ? { [proc.id]: proc } : {},
+            execution_processes: sessionProcess
+              ? { [sessionProcess.id]: sessionProcess }
+              : {},
           };
         else if (u.pathname.includes('approvals')) data = { approvals: {} };
         else if (u.pathname.includes('/scratch/')) {
@@ -344,6 +463,13 @@ try {
         await page
           .getByText('Fixture agent message', { exact: true })
           .waitFor();
+      if (
+        mode === 'existing' &&
+        process.env.VK_EXPECT_BUG !== '1' &&
+        (mobile || width >= 1440)
+      ) {
+        await checkDraftLayout(page, editor, width);
+      }
       await editor.fill('One tap fixture');
 
       if (process.env.VK_DEBUG)

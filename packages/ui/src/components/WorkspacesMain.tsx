@@ -11,12 +11,11 @@ interface WorkspacesMainProps {
   workspaceWithSession: WorkspacesMainWorkspace | undefined;
   isLoading: boolean;
   showLoadingOverlay?: boolean;
-  containerRef: RefObject<HTMLElement>;
+  conversationRef: RefObject<HTMLDivElement>;
   conversationContent?: ReactNode;
   chatBoxContent: ReactNode;
   contextBarContent?: ReactNode;
   isAtBottom?: boolean;
-  onAtBottomChange?: (atBottom: boolean) => void;
   onScrollToBottom?: (behavior?: 'auto' | 'smooth') => void;
   isMobile?: boolean;
 }
@@ -25,7 +24,7 @@ export function WorkspacesMain({
   workspaceWithSession,
   isLoading,
   showLoadingOverlay = false,
-  containerRef,
+  conversationRef,
   conversationContent,
   chatBoxContent,
   contextBarContent,
@@ -38,56 +37,63 @@ export function WorkspacesMain({
   // Always render the main structure to prevent chat box flash during workspace transitions
   return (
     <main
-      ref={containerRef}
       className={cn(
-        'relative flex flex-1 flex-col bg-primary',
+        '@container/workspace-chat flex min-w-0 flex-1 flex-col bg-primary',
         isMobile ? 'min-h-0' : 'h-full'
       )}
     >
-      {/* Conversation content - conditional based on loading/workspace state */}
-      {isLoading ? (
-        <div className="flex-1 flex items-center justify-center">
-          <SpinnerIcon className="size-6 animate-spin text-low" />
-        </div>
-      ) : !workspaceWithSession ? (
-        <div className="flex-1 flex items-center justify-center">
-          <p className="text-low">{t('common:workspaces.selectToStart')}</p>
-        </div>
-      ) : (
-        <>
-          {showLoadingOverlay && (
-            <div className="absolute inset-0 z-10 flex items-center justify-center bg-primary">
+      <div
+        className={cn(
+          'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto]',
+          workspaceWithSession && 'workspace-chat-layout'
+        )}
+      >
+        <div
+          ref={conversationRef}
+          className="workspace-chat-transcript relative flex min-h-0 min-w-0 flex-col"
+        >
+          {isLoading ? (
+            <div className="flex-1 flex items-center justify-center">
               <SpinnerIcon className="size-6 animate-spin text-low" />
             </div>
+          ) : !workspaceWithSession ? (
+            <div className="flex-1 flex items-center justify-center">
+              <p className="text-low">{t('common:workspaces.selectToStart')}</p>
+            </div>
+          ) : (
+            <>
+              {showLoadingOverlay && (
+                <div className="absolute inset-0 z-10 flex items-center justify-center bg-primary">
+                  <SpinnerIcon className="size-6 animate-spin text-low" />
+                </div>
+              )}
+              {conversationContent}
+            </>
           )}
-          {conversationContent}
-        </>
-      )}
-      {/* Scroll to bottom button */}
-      {workspaceWithSession && !isAtBottom && (
-        <div className="flex justify-center pointer-events-none">
-          <div className="w-chat max-w-full relative">
-            <button
-              type="button"
-              onClick={() => onScrollToBottom?.('auto')}
-              className="absolute bottom-2 right-4 z-10 pointer-events-auto flex items-center justify-center size-8 rounded-full bg-secondary/80 backdrop-blur-sm border border-secondary text-low hover:text-normal hover:bg-secondary shadow-md transition-all"
-              aria-label="Scroll to bottom"
-              title="Scroll to bottom"
-            >
-              <ArrowDownIcon className="size-icon-base" weight="bold" />
-            </button>
-          </div>
+          {workspaceWithSession && !isAtBottom && (
+            <div className="flex justify-center pointer-events-none">
+              <div className="w-chat max-w-full relative">
+                <button
+                  type="button"
+                  onClick={() => onScrollToBottom?.('auto')}
+                  className="absolute bottom-2 right-4 z-10 pointer-events-auto flex items-center justify-center size-8 rounded-full bg-secondary/80 backdrop-blur-sm border border-secondary text-low hover:text-normal hover:bg-secondary shadow-md transition-all"
+                  aria-label="Scroll to bottom"
+                  title="Scroll to bottom"
+                >
+                  <ArrowDownIcon className="size-icon-base" weight="bold" />
+                </button>
+              </div>
+            </div>
+          )}
+          {workspaceWithSession ? contextBarContent : null}
         </div>
-      )}
-      {/* Chat box - always rendered to prevent flash during workspace switch */}
-      <div
-        className="flex justify-center @container pl-px"
-        data-chatbox-container="true"
-      >
-        {chatBoxContent}
+        <div
+          className="workspace-chat-composer flex justify-center @container pl-px"
+          data-chatbox-container="true"
+        >
+          {chatBoxContent}
+        </div>
       </div>
-      {/* Context Bar - floating toolbar */}
-      {workspaceWithSession ? contextBarContent : null}
     </main>
   );
 }

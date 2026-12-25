@@ -1,3 +1,10 @@
+# Workspace reply layout
+
+Branch `vk/c4f1-vk-adjust-layout` uses a right-hand composer when the workspace
+chat pane is at least 70rem wide. Narrow panes keep the composer below the
+transcript. Phone reply editors scroll after four lines. This is frontend
+work for local browser validation.
+
 # Codex model picker
 
 Add GPT-6.3 Astra, GPT-6.1 Terra, and GPT-6 Luna to the Codex picker. Keep

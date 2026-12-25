@@ -459,6 +459,24 @@ html {
   display: none !important;
 }
 
+@container workspace-chat (min-width: 70rem) {
+  .workspace-chat-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(22rem, 30%, 32rem);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workspace-chat-layout .workspace-chat-transcript {
+    padding-inline: 3.5rem;
+  }
+
+  .workspace-chat-layout .workspace-chat-composer {
+    align-items: safe end;
+    border-left: 1px solid hsl(var(--border));
+    overflow-y: auto;
+    padding: 0.75rem;
+  }
+}
+
 /* Mobile-specific styles */
 @media (max-width: 767px) {
   html,
@@ -1096,6 +1114,12 @@ html {
     max-height: min(22dvh, 128px);
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+  .mobile-composer [contenteditable='true'].session-reply-editor {
+    max-height: 4lh;
+  }
+  .session-reply-editor[contenteditable='true'] > p {
+    margin-bottom: 0;
   }
   .phone-prompt-actions {
     display: flex;

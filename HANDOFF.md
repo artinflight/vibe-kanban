@@ -1,3 +1,13 @@
+# Workspace reply layout
+
+The composer stays beside the transcript at a 70rem chat pane width. The
+Chromium fixture in `scripts/testing/mobile-send-browser.mjs` exercises a long
+report at 1920px and 1100px, verifies that resizing preserves the draft and
+focus, and checks four-line scrolling at 390px and 412px. Browser sends use
+synthetic HTTP and WebSocket responses. Validation also covers the frontend
+build, UI, web-core and local-web type checks, and the chat scroll fixture.
+Physical devices and the production deployment are outside this validation.
+
 # Codex model picker, December 23
 
 The live picker shows GPT-6 Luna, GPT-6.1 Terra, and the CLI descriptions.

@@ -22,6 +22,7 @@ import { ApprovalFeedbackProvider } from '@/features/workspace-chat/model/contex
 import { forwardWheelToScroller } from '@/features/workspace-chat/ui/forwardWheelToScroller';
 import { useDiffStats } from '@/shared/stores/useWorkspaceDiffStore';
 import { WorkspaceReadControls } from '@/shared/components/WorkspaceReadControls';
+import { useIsMobile } from '@/shared/hooks/useIsMobile';
 
 /**
  * Isolated component that reads diffStats from WorkspaceContext.
@@ -40,6 +41,7 @@ function ChatBoxWithDiffStats({
   onScrollToBottom,
   onScrollToUserMessage,
   getActiveTurnPatchKey,
+  draftPreviewTarget,
 }: {
   session: Session | undefined;
   workspaceId: string | undefined;
@@ -51,6 +53,7 @@ function ChatBoxWithDiffStats({
   onScrollToBottom: (behavior?: 'auto' | 'smooth') => void;
   onScrollToUserMessage: (patchKey: string) => void;
   getActiveTurnPatchKey: () => string | null;
+  draftPreviewTarget: HTMLDivElement | null;
 }) {
   const diffStats = useDiffStats();
 
@@ -82,6 +85,7 @@ function ChatBoxWithDiffStats({
       onScrollToBottom={onScrollToBottom}
       onScrollToUserMessage={onScrollToUserMessage}
       getActiveTurnPatchKey={getActiveTurnPatchKey}
+      draftPreviewTarget={draftPreviewTarget}
     />
   );
 }
@@ -121,6 +125,9 @@ export const WorkspacesMainContainer = forwardRef<
   },
   ref
 ) {
+  const isMobile = useIsMobile();
+  const [draftPreviewTarget, setDraftPreviewTarget] =
+    useState<HTMLDivElement | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const conversationListRef = useRef<ConversationListHandle>(null);
 
@@ -198,6 +205,7 @@ export const WorkspacesMainContainer = forwardRef<
       onScrollToBottom={handleScrollToBottom}
       onScrollToUserMessage={handleScrollToUserMessage}
       getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+      draftPreviewTarget={draftPreviewTarget}
     />
   );
 
@@ -227,6 +235,7 @@ export const WorkspacesMainContainer = forwardRef<
             conversationRef={conversationRef}
             conversationContent={conversationContent}
             chatBoxContent={chatBoxContent}
+            draftPreviewRef={isMobile ? undefined : setDraftPreviewTarget}
             contextBarContent={contextBarContent}
             isAtBottom={isAtBottom}
             onScrollToBottom={handleScrollToBottom}

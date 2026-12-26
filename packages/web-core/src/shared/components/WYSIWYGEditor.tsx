@@ -8,6 +8,7 @@ import {
   useRef,
   useEffect,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
@@ -104,6 +105,7 @@ type WysiwygProps = {
   value: SerializedEditorState;
   onChange?: (state: SerializedEditorState) => void;
   onEditorStateChange?: (s: EditorState) => void;
+  contentEditableRef?: Ref<HTMLDivElement>;
   disabled?: boolean;
   onPasteFiles?: (files: File[]) => void;
   className?: string;
@@ -300,6 +302,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
       value,
       onChange,
       onEditorStateChange,
+      contentEditableRef,
       disabled = false,
       onPasteFiles,
       className,
@@ -580,6 +583,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                     <RichTextPlugin
                       contentEditable={
                         <ContentEditable
+                          ref={contentEditableRef}
                           className={cn('outline-none', className)}
                           aria-label={
                             disabled ? 'Markdown content' : 'Markdown editor'

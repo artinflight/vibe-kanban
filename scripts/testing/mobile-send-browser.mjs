@@ -86,8 +86,8 @@ async function checkDraftLayout(page, editor, width) {
 
   const composer = page.locator('[data-chatbox-container="true"]');
   const transcript = page.locator('main .overflow-y-auto.scrollbar-none');
+  const preview = page.getByRole('complementary', { name: 'Draft preview' });
   const send = page.getByRole('button', { name: 'Send', exact: true });
-  await transcript.waitFor();
   await page
     .getByText('Fixture report paragraph 24', { exact: true })
     .waitFor();
@@ -96,64 +96,86 @@ async function checkDraftLayout(page, editor, width) {
     Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1;
   await page.waitForFunction(isAtBottom, await transcript.elementHandle());
 
-  const isSideBySide = async () => {
+  async function checkCenteredComposer() {
+    const area = await composer.boundingBox();
+    const input = await editor.boundingBox();
     const chat = await transcript.boundingBox();
-    const reply = await composer.boundingBox();
-    return reply.x >= chat.x + chat.width - 1;
+    assert.ok(
+      Math.abs(input.x + input.width / 2 - area.x - area.width / 2) <= 2
+    );
+    assert.ok(input.y >= chat.y + chat.height - 1);
+  }
+
+  const editorSize = () =>
+    editor.evaluate((el) => ({
+      height: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+      lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+    }));
+  const typeLine = async (line) => {
+    await editor.press('Enter');
+    await page.keyboard.insertText(`Draft line ${line}`);
   };
-  assert.equal(await isSideBySide(), desktop);
 
+  await checkCenteredComposer();
   await editor.fill('Draft line 1');
-  const shortHeight = (await transcript.boundingBox()).height;
-  for (let line = 2; line <= 4; line++) {
-    await editor.press('Enter');
-    await page.keyboard.insertText(`Draft line ${line}`);
-  }
-  const fourLines = await editor.evaluate((el) => ({
-    height: el.clientHeight,
-    scrollHeight: el.scrollHeight,
-    lineHeight: parseFloat(getComputedStyle(el).lineHeight),
-  }));
+  for (let line = 2; line <= 4; line++) await typeLine(line);
+  const fourLines = await editorSize();
   assert.equal(fourLines.height, fourLines.scrollHeight);
+  assert.ok(Math.abs(fourLines.height - 4 * fourLines.lineHeight) <= 1);
+  assert.equal(await preview.count(), 0);
   await page.waitForFunction(isAtBottom, await transcript.elementHandle());
+  const fourLineChatHeight = (await transcript.boundingBox()).height;
 
-  for (let line = 5; line <= 24; line++) {
-    await editor.press('Enter');
-    await page.keyboard.insertText(`Draft line ${line}`);
-  }
-  assert.equal(await isSideBySide(), desktop);
+  await typeLine(5);
+  if (desktop) await preview.waitFor();
+  for (let line = 6; line <= 24; line++) await typeLine(line);
+  const longDraft = await editorSize();
+  assert.equal(longDraft.height, fourLines.height);
+  assert.ok(longDraft.scrollHeight > longDraft.height);
+  assert.equal((await transcript.boundingBox()).height, fourLineChatHeight);
+  await checkCenteredComposer();
   await send.scrollIntoViewIfNeeded();
   const sendBox = await send.boundingBox();
   assert.ok(sendBox.y >= 0 && sendBox.y + sendBox.height <= 844);
-  if (width < 768) {
-    assert.ok(Math.abs(fourLines.height - 4 * fourLines.lineHeight) <= 1);
-    const longDraft = await editor.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-      return { height: el.clientHeight, scrollTop: el.scrollTop };
-    });
-    assert.equal(longDraft.height, fourLines.height);
-    assert.ok(longDraft.scrollTop > 0, 'Long mobile drafts scroll internally');
-    await editor.fill('Draft text with wrapping. '.repeat(24));
-    assert.equal(
-      await editor.evaluate((el) => el.clientHeight),
-      fourLines.height,
-      'Wrapped text uses the same four-line limit'
-    );
-  }
 
   if (desktop) {
-    assert.equal((await transcript.boundingBox()).height, shortHeight);
+    await preview.getByText(/Draft line 24/).waitFor();
+    assert.match(
+      await preview.innerText(),
+      /Draft line 1\b[\s\S]*Draft line 24/
+    );
+    assert.equal(await preview.locator('[contenteditable="true"]').count(), 0);
+    const chat = await transcript.boundingBox();
+    const sidebar = await preview.boundingBox();
+    assert.ok(sidebar.x >= chat.x + chat.width - 1);
+
     const draft = await editor.innerText();
     await editor.focus();
     await page.setViewportSize({ width: 1100, height: 844 });
-    assert.equal(await isSideBySide(), false);
+    await checkCenteredComposer();
+    assert.ok(await preview.isVisible());
     assert.equal(await editor.innerText(), draft);
     assert.ok(await editor.evaluate((el) => document.activeElement === el));
     await page.setViewportSize({ width: 1920, height: 844 });
-    assert.equal(await isSideBySide(), true);
+    await checkCenteredComposer();
     assert.equal(await editor.innerText(), draft);
-    assert.equal((await transcript.boundingBox()).height, shortHeight);
+  } else {
+    assert.equal(await preview.count(), 0);
+    const scrollTop = await editor.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    assert.ok(scrollTop > 0, 'Long mobile drafts scroll internally');
   }
+
+  await editor.fill('A shorter draft');
+  await preview.waitFor({ state: 'detached' });
+  await editor.fill('Draft text with wrapping. '.repeat(80));
+  assert.equal((await editorSize()).height, fourLines.height);
+  if (desktop) await preview.getByText(/Draft text with wrapping/).waitFor();
+  else assert.equal(await preview.count(), 0);
+
   await transcript.hover();
   await page.mouse.wheel(0, -300);
   const jump = page.getByRole('button', {
@@ -162,6 +184,7 @@ async function checkDraftLayout(page, editor, width) {
   });
   await jump.waitFor();
   await editor.fill('A shorter draft');
+  await preview.waitFor({ state: 'detached' });
   await jump.waitFor();
   await jump.click();
   await page.waitForFunction(isAtBottom, await transcript.elementHandle());

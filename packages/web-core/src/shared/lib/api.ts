@@ -1,3 +1,4 @@
+import { createScratchReadLaterTransport } from '@/shared/lib/readLater/scratchTransport';
 // Import all necessary types from shared types
 
 import {
@@ -322,6 +323,48 @@ export const handleApiResponse = async <T, E = T>(
 };
 
 // Sessions API
+
+async function withRevivalIdentity<T>(
+  sessionId: string,
+  body: string,
+  send: (requestId: string) => Promise<T>
+): Promise<T> {
+  const hash = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(body)
+  );
+  const key = `vk-revival-request:${sessionId}:${Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  let request: string = crypto.randomUUID();
+  try {
+    request = sessionStorage.getItem(key) ?? request;
+    sessionStorage.setItem(key, request);
+  } catch {
+    // Storage-disabled browsers still retain one identity for this HTTP send.
+  }
+  try {
+    const result = await send(request);
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      /* storage unavailable */
+    }
+    return result;
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.error_data &&
+      ['queued', 'restoring'].includes((error.error_data as QueueStatus).status)
+    ) {
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        /* storage unavailable */
+      }
+    }
+    throw error;
+  }
+}
+
 export const sessionsApi = {
   getByWorkspace: async (workspaceId: string): Promise<Session[]> => {
     const response = await makeRequest(
@@ -351,11 +394,18 @@ export const sessionsApi = {
     sessionId: string,
     data: CreateFollowUpAttempt
   ): Promise<ExecutionProcess> => {
-    const response = await makeRequest(`/api/sessions/${sessionId}/follow-up`, {
-      method: 'POST',
-      body: JSON.stringify(data),
+    const body = JSON.stringify(data);
+    return withRevivalIdentity(sessionId, body, async (request) => {
+      const response = await makeRequest(
+        `/api/sessions/${sessionId}/follow-up`,
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': request },
+          body,
+        }
+      );
+      return handleApiResponse<ExecutionProcess, QueueStatus>(response);
     });
-    return handleApiResponse<ExecutionProcess, QueueStatus>(response);
   },
 
   startReview: async (
@@ -403,16 +453,29 @@ export const sessionsApi = {
   },
 };
 
+type WorkspaceStartResult = Omit<
+  CreateAndStartWorkspaceResponse,
+  'execution_process'
+> & {
+  execution_process:
+    | CreateAndStartWorkspaceResponse['execution_process']
+    | null;
+  session_id?: string;
+  launch?: { state: string; detail: string };
+};
+
 // Workspace APIs
 export const workspacesApi = {
   createAndStart: async (
-    data: CreateAndStartWorkspaceRequest
-  ): Promise<CreateAndStartWorkspaceResponse> => {
+    data: CreateAndStartWorkspaceRequest,
+    requestId = crypto.randomUUID()
+  ): Promise<WorkspaceStartResult> => {
     const response = await makeRequest(`/api/workspaces/start`, {
+      headers: { 'Idempotency-Key': requestId },
       method: 'POST',
       body: JSON.stringify(data),
     });
-    return handleApiResponse<CreateAndStartWorkspaceResponse>(response);
+    return handleApiResponse<WorkspaceStartResult>(response);
   },
 
   getAll: async (taskId: string): Promise<Workspace[]> => {
@@ -482,12 +545,17 @@ export const workspacesApi = {
   linkToIssue: async (
     workspaceId: string,
     projectId: string,
-    issueId: string
+    issueId: string,
+    hostId?: string | null
   ): Promise<void> => {
-    const response = await makeRequest(`/api/workspaces/${workspaceId}/links`, {
-      method: 'POST',
-      body: JSON.stringify({ project_id: projectId, issue_id: issueId }),
-    });
+    const response = await makeHostAwareRequest(
+      `/api/workspaces/${workspaceId}/links`,
+      hostId,
+      {
+        method: 'POST',
+        body: JSON.stringify({ project_id: projectId, issue_id: issueId }),
+      }
+    );
     return handleApiResponse<void>(response);
   },
 
@@ -1793,11 +1861,15 @@ export const queueApi = {
     sessionId: string,
     data: DraftFollowUpData
   ): Promise<QueueStatus> => {
-    const response = await makeRequest(`/api/sessions/${sessionId}/queue`, {
-      method: 'POST',
-      body: JSON.stringify(data),
+    const body = JSON.stringify(data);
+    return withRevivalIdentity(sessionId, body, async (request) => {
+      const response = await makeRequest(`/api/sessions/${sessionId}/queue`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': request },
+        body,
+      });
+      return handleApiResponse<QueueStatus>(response);
     });
-    return handleApiResponse<QueueStatus>(response);
   },
 
   /**
@@ -1926,4 +1998,53 @@ export const searchApi = {
     );
     return handleApiResponse<SearchResult[]>(response);
   },
+};
+
+export type ReadLaterRecord = {
+  item: import('@/shared/stores/useReadLaterStore').ReadLaterItem;
+  saved: boolean;
+  revision: number;
+};
+
+const readLaterClients = new Map<
+  string,
+  ReturnType<typeof createScratchReadLaterTransport>
+>();
+function readLaterClient(hostId: string | null, user: string) {
+  const scope = JSON.stringify([hostId, user]);
+  let client = readLaterClients.get(scope);
+  if (!client) {
+    const request = async <T>(path: string, options?: RequestInit) =>
+      handleApiResponse<T>(await makeHostAwareRequest(path, hostId, options));
+    client = createScratchReadLaterTransport(user, {
+      list: () => request<Scratch[]>('/api/scratch'),
+      get: (id) => request<Scratch>(`/api/scratch/WORKSPACE_NOTES/${id}`),
+      create: async (id, content) => {
+        await request(`/api/scratch/WORKSPACE_NOTES/${id}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            payload: { type: 'WORKSPACE_NOTES', data: { content } },
+          }),
+        });
+      },
+    });
+    readLaterClients.set(scope, client);
+  }
+  return client;
+}
+export const readLaterApi = {
+  list: (host: string | null, user: string) =>
+    readLaterClient(host, user).list(),
+  import: (
+    host: string | null,
+    user: string,
+    items: ReadLaterRecord['item'][]
+  ) => readLaterClient(host, user).import(items),
+  set: (
+    host: string | null,
+    user: string,
+    item: ReadLaterRecord['item'],
+    saved: boolean,
+    changeId: string
+  ) => readLaterClient(host, user).set(item, saved, changeId),
 };

@@ -1,9 +1,10 @@
+import { useTaskScheduling } from '@/features/scheduling/ScheduleProvider';
 import { useOpenProjectWorkspace } from '@/shared/hooks/useOpenProjectWorkspace';
 import { useMemo, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
-import { LinkIcon, PlusIcon } from '@phosphor-icons/react';
+import { BellRingingIcon, LinkIcon, PlusIcon } from '@phosphor-icons/react';
 import { useProjectContext } from '@/shared/hooks/useProjectContext';
 import { useAuth } from '@/shared/hooks/auth/useAuth';
 import { useOrgContext } from '@/shared/hooks/useOrgContext';
@@ -41,6 +42,7 @@ export function IssueWorkspacesSectionContainer({
   const { t } = useTranslation('common');
   const { projectId } = useParams({ strict: false });
   const queryClient = useQueryClient();
+  const scheduler = useTaskScheduling();
   const navigateToProjectWorkspace = useOpenProjectWorkspace();
   const { openWorkspaceCreateFromState } = useProjectWorkspaceCreateDraft();
   const { userId } = useAuth();
@@ -350,6 +352,15 @@ export function IssueWorkspacesSectionContainer({
   );
 
   // Actions for the section header
+  const handleScheduleReminder = useCallback(() => {
+    if (!projectId || !scheduler) return;
+    const issue = getIssue(issueId);
+    scheduler.open({
+      title: issue?.title ?? 'Issue reminder',
+      issue: { projectId, issueId },
+    });
+  }, [getIssue, issueId, projectId, scheduler]);
+
   const actions: SectionAction[] = useMemo(
     () => [
       {
@@ -360,6 +371,15 @@ export function IssueWorkspacesSectionContainer({
         icon: LinkIcon,
         onClick: handleLinkWorkspace,
       },
+      ...(scheduler && projectId
+        ? [
+            {
+              icon: BellRingingIcon,
+              label: 'Schedule reminder',
+              onClick: handleScheduleReminder,
+            },
+          ]
+        : []),
     ],
     [handleAddWorkspace, handleLinkWorkspace]
   );

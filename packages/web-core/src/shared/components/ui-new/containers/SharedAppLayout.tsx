@@ -1,3 +1,4 @@
+import { useTaskScheduling } from '@/features/scheduling/ScheduleProvider';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DropResult } from '@hello-pangea/dnd';
@@ -8,6 +9,7 @@ import {
   LayoutIcon,
   KanbanIcon,
   ArchiveIcon,
+  CalendarBlankIcon,
 } from '@phosphor-icons/react';
 import { SyncErrorProvider } from '@/shared/providers/SyncErrorProvider';
 import { useIsMobile } from '@/shared/hooks/useIsMobile';
@@ -85,6 +87,7 @@ function workspaceNeedsReview(workspace: {
 }
 
 export function SharedAppLayout() {
+  const scheduler = useTaskScheduling();
   const appNavigation = useAppNavigation();
   const currentDestination = useCurrentAppDestination();
   const isMobile = useIsMobile();
@@ -646,7 +649,29 @@ export function SharedAppLayout() {
               onHoverStart={() => setIsAppBarHovered(true)}
               onHoverEnd={() => setIsAppBarHovered(false)}
               notificationBell={
-                isSignedIn ? <AppBarNotificationBellContainer /> : undefined
+                (scheduler || isSignedIn) && (
+                  <>
+                    {scheduler && (
+                      <button
+                        type="button"
+                        className="relative flex h-9 w-9 items-center justify-center rounded text-low hover:bg-secondary hover:text-high"
+                        aria-label={
+                          scheduler.attentionCount
+                            ? `Schedules, ${scheduler.attentionCount} to review`
+                            : 'Schedules'
+                        }
+                        title="Schedules"
+                        onClick={() => scheduler.open()}
+                      >
+                        <CalendarBlankIcon size={20} />
+                        {scheduler.attentionCount > 0 && (
+                          <span className="absolute right-1 top-1 size-2 rounded-full bg-brand" />
+                        )}
+                      </button>
+                    )}
+                    {isSignedIn && <AppBarNotificationBellContainer />}
+                  </>
+                )
               }
               userPopover={
                 <AppBarUserPopoverContainer
@@ -744,6 +769,19 @@ export function SharedAppLayout() {
               Workspaces
             </button>
 
+            {scheduler && (
+              <button
+                type="button"
+                className="flex items-center gap-2 px-4 py-3 text-sm text-normal hover:bg-secondary"
+                onClick={() => projectSheet.run(() => scheduler.open())}
+              >
+                <CalendarBlankIcon className="h-4 w-4" />
+                Schedules
+                {scheduler.attentionCount > 0
+                  ? ` (${scheduler.attentionCount})`
+                  : ''}
+              </button>
+            )}
             {/* Divider */}
             <div className="border-t border-border mx-4" />
 

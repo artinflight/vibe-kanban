@@ -1,12 +1,12 @@
 # Workspace reply layout
 
-The desktop composer stays centered below the transcript. Its actual rendered
-height controls a live sidebar that runs from the transcript header down to
-the bottom of the composer. The Chromium fixture
-in `scripts/testing/mobile-send-browser.mjs` checks typed and wrapped drafts,
-the four-line boundary, full sidebar height, draft focus on resize, and sending
-with synthetic HTTP and WebSocket responses. Phone cases cover 390px and 412px.
-The public review runs the branch frontend against a sample workspace.
+[PR #308](https://github.com/artinflight/vibe-kanban/pull/308) keeps the editor
+centered at four lines and gives long desktop drafts a full-height sidebar.
+The layout is live on the frontend. The release preserves the prior model
+picker, draft handling, and retained assets. Public desktop and phone browser
+checks passed. Only synthetic drafts were used for layout and send validation.
+The frontend rollback and Desktop B readback are recorded in
+[LIVE_DEPLOYMENT.json](LIVE_DEPLOYMENT.json).
 
 # Codex model picker, December 23
 

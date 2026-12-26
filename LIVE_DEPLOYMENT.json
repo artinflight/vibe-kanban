@@ -32,12 +32,12 @@
   "history_proxy_port": 5640,
   "gateway_port": 4720,
   "public_frontend_pointer": "/home/mcp/.local/share/vibe-kanban/frontend-dist/current",
-  "public_frontend_release": "/mnt/vk-storage/vk-codex-menu-20261120/release/paired/candidate",
+  "public_frontend_release": "/mnt/vk-storage/vk-adjust-layout-deploy-ca6a4b229/paired/candidate",
   "public_assets": [
-    "/assets/index-JmJhaUlX.js",
-    "/assets/index-DeUaYq-8.css"
+    "/assets/index-ChxJMDik.js",
+    "/assets/index-DaUSkMx4.css"
   ],
-  "frontend_routing_note": "Existing later owner-published frontend preserved during log-reader activation and recovery; fresh public TLS/index/entry assets match. Prior frontend publication records below are historical.",
+  "frontend_routing_note": "The workspace draft review release is served through the existing frontend pointer. Activation verified public TLS, both sets of hashed entry assets, and continuous backend and database identity.",
   "selected_runtime_environment": {
     "HOST": "127.0.0.1",
     "PORT": "5621",
@@ -142,9 +142,15 @@
   },
   "previous_live_release_evidence": "/mnt/vk-storage/vk-new-build-repair-20261029",
   "frontend_build": {
-    "qualification_manifest": "/mnt/vk-storage/vk-log-reader-release-20261104/refresh-20261117-v1/FRONTEND_CURRENT.private.json",
-    "verified_manifest_files": 1309,
-    "rebuilt_by_log_deduplication": false
+    "feature_commit": "ca6a4b22980ba5f7682f1d3879799805b2b7f595",
+    "file_manifest": "/mnt/vk-storage/vk-adjust-layout-deploy-ca6a4b229/frontend-artifact.json",
+    "checked_live_source_inputs": 924,
+    "verified_retained_assets": 2791,
+    "previous_manifest_build": {
+      "qualification_manifest": "/mnt/vk-storage/vk-log-reader-release-20261104/refresh-20261117-v1/FRONTEND_CURRENT.private.json",
+      "verified_manifest_files": 1309,
+      "rebuilt_by_log_deduplication": false
+    }
   },
   "recovery": {
     "total_50_minute_cutoff": false,
@@ -160,7 +166,22 @@
     "receipt": "/mnt/vk-storage/vk-log-dedup-20261103-0815/production-20261117/efficiency-20261118/cutover-20261119-v4/RESULT.private.json",
     "validation_scope": "Exact live writer hash, all current SQL tables with verified retry-only metadata allowance, selected history, review/settings/queues, public TLS/assets, unchanged protected reader and watcher configurations. No new provider QA call or log conversion."
   },
-  "frontend_deployed_at_utc": null,
+  "frontend_deployed_at_utc": "2026-12-26T11:31:43.523523+00:00",
+  "workspace_reply_frontend_deployment": {
+    "pull_request": "https://github.com/artinflight/vibe-kanban/pull/308",
+    "activation_receipt": "/mnt/vk-storage/vk-adjust-layout-deploy-ca6a4b229/activation.json",
+    "prior_frontend": "/mnt/vk-storage/vk-luna-terra-20261223/paired/candidate",
+    "paired_fallback": "/mnt/vk-storage/vk-adjust-layout-deploy-ca6a4b229/paired/fallback",
+    "desktop_restore_verified": true,
+    "restored_files": 5719,
+    "public_checks": [
+      "centered composer and full draft sidebar",
+      "phone draft scrolling",
+      "model picker",
+      "workspace read controls"
+    ],
+    "scope": "Frontend assets with browser fixture coverage for draft edits and read-only live API checks."
+  },
   "previous_frontend_build": {
     "source_commit": "800011bd573e2869d6ea4c0e5bfba4d9046d9cbe",
     "feature_commit": "800011bd573e2869d6ea4c0e5bfba4d9046d9cbe",

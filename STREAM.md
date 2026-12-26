@@ -2,8 +2,8 @@
 
 Branch `vk/c4f1-vk-adjust-layout` keeps the workspace composer centered below
 the transcript. The editor grows to four lines. Desktop drafts that overflow
-open a live, read-only review sidebar alongside the report. Phones keep the
-four-line scrolling editor.
+open a live, read-only review sidebar that spans both the transcript and
+composer rows. Phones keep the four-line scrolling editor.
 
 # Codex model picker
 

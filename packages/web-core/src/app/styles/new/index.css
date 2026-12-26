@@ -459,24 +459,31 @@ html {
   display: none !important;
 }
 
+.workspace-draft-preview-host {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+
 .workspace-draft-preview-host:empty {
   display: none;
 }
 
-.workspace-chat-reading-area:has(> .workspace-draft-preview-host:not(:empty)) {
+.workspace-chat-layout:has(> .workspace-draft-preview-host:not(:empty)) {
   grid-template-columns: minmax(0, 1fr) min(38%, 23rem);
 }
 
 @container workspace-chat (min-width: 78rem) {
-  .workspace-chat-reading-area:has(
-    > .workspace-draft-preview-host:not(:empty)
-  ) {
+  .workspace-chat-layout:has(> .workspace-draft-preview-host:not(:empty)) {
     grid-template-columns: minmax(0, 1fr) 48rem minmax(0, 1fr);
   }
 
-  .workspace-chat-reading-area:has(> .workspace-draft-preview-host:not(:empty))
-    > .workspace-chat-transcript {
+  .workspace-chat-layout:has(> .workspace-draft-preview-host:not(:empty))
+    > :is(.workspace-chat-transcript, .workspace-chat-composer) {
     grid-column: 2;
+  }
+
+  .workspace-draft-preview-host {
+    grid-column: 3;
   }
 }
 

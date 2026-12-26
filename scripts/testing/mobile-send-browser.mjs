@@ -106,6 +106,19 @@ async function checkDraftLayout(page, editor, width) {
     assert.ok(input.y >= chat.y + chat.height - 1);
   }
 
+  async function checkFullHeightSidebar() {
+    const sidebar = await preview.boundingBox();
+    const chat = await page.locator('.workspace-chat-transcript').boundingBox();
+    const reply = await composer.boundingBox();
+    assert.ok(
+      sidebar.x >= Math.max(chat.x + chat.width, reply.x + reply.width) - 1
+    );
+    assert.ok(Math.abs(sidebar.y - chat.y) <= 1);
+    assert.ok(
+      Math.abs(sidebar.y + sidebar.height - reply.y - reply.height) <= 1
+    );
+  }
+
   const editorSize = () =>
     editor.evaluate((el) => ({
       height: el.clientHeight,
@@ -146,15 +159,13 @@ async function checkDraftLayout(page, editor, width) {
       /Draft line 1\b[\s\S]*Draft line 24/
     );
     assert.equal(await preview.locator('[contenteditable="true"]').count(), 0);
-    const chat = await transcript.boundingBox();
-    const sidebar = await preview.boundingBox();
-    assert.ok(sidebar.x >= chat.x + chat.width - 1);
+    await checkFullHeightSidebar();
 
     const draft = await editor.innerText();
     await editor.focus();
     await page.setViewportSize({ width: 1100, height: 844 });
     await checkCenteredComposer();
-    assert.ok(await preview.isVisible());
+    await checkFullHeightSidebar();
     assert.equal(await editor.innerText(), draft);
     assert.ok(await editor.evaluate((el) => document.activeElement === el));
     await page.setViewportSize({ width: 1920, height: 844 });

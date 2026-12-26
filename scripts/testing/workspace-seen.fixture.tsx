@@ -79,4 +79,6 @@ export {
 export const useDiffStats = () => ({ files_changed: 0, lines_added: 0, lines_removed: 0 });
 export const forwardWheelToScroller = () => {};
 export const ContextBarContainer = () => null;
+export const useIsMobile = () => false;
+
 export const WorkspacesMain = ({ conversationContent, chatBoxContent }: { conversationContent?: ReactNode; chatBoxContent?: ReactNode }) => <>{conversationContent}{chatBoxContent}</>;

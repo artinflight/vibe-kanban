@@ -1,9 +1,9 @@
 # Workspace reply layout
 
-Branch `vk/c4f1-vk-adjust-layout` uses a right-hand composer when the workspace
-chat pane is at least 70rem wide. Narrow panes keep the composer below the
-transcript. Phone reply editors scroll after four lines. This is frontend
-work for local browser validation.
+Branch `vk/c4f1-vk-adjust-layout` keeps the workspace composer centered below
+the transcript. The editor grows to four lines. Desktop drafts that overflow
+open a live, read-only review sidebar alongside the report. Phones keep the
+four-line scrolling editor.
 
 # Codex model picker
 

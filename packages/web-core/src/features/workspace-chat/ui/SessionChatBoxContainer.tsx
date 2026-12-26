@@ -15,7 +15,7 @@ import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
-import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
+import { SessionReplyEditor } from './SessionReplyEditor';
 import { useApprovalFeedbackOptional } from '../model/contexts/ApprovalFeedbackContext';
 import { useMessageEditContext } from '../model/contexts/MessageEditContext';
 import { useEntries, useTokenUsage } from '../model/contexts/EntriesContext';
@@ -118,6 +118,7 @@ interface SharedProps {
   disableViewCode: boolean;
   /** Replace diff stats with an "Open Workspace" button in header */
   showOpenWorkspaceButton: boolean;
+  draftPreviewTarget?: HTMLDivElement | null;
 }
 
 /** Props for existing session mode */
@@ -163,6 +164,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     getActiveTurnPatchKey,
     disableViewCode = false,
     showOpenWorkspaceButton,
+    draftPreviewTarget,
   } = props;
 
   // Extract mode-specific values
@@ -1049,14 +1051,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       onPasteFiles,
       localAttachments,
     }: SessionChatBoxEditorRenderProps<BaseCodingAgent>) => (
-      <WYSIWYGEditor
+      <SessionReplyEditor
         key={focusKey}
         placeholder={placeholder}
         value={value}
         onChange={onChange}
         onCmdEnter={onCmdEnter}
         disabled={disabled}
-        className="session-reply-editor min-h-double max-h-[50vh] overflow-y-auto"
+        previewTarget={draftPreviewTarget}
         repoIds={repoIds}
         executor={executor}
         sessionId={sessionId}
@@ -1066,7 +1068,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         sendShortcut={config?.send_message_shortcut}
       />
     ),
-    [config?.send_message_shortcut, isRealMobile, sessionId]
+    [config?.send_message_shortcut, draftPreviewTarget, isRealMobile, sessionId]
   );
 
   const modelSelectorNode = effectiveExecutor ? (

@@ -1,12 +1,11 @@
 # Workspace reply layout
 
-The composer stays beside the transcript at a 70rem chat pane width. The
-Chromium fixture in `scripts/testing/mobile-send-browser.mjs` exercises a long
-report at 1920px and 1100px, verifies that resizing preserves the draft and
-focus, and checks four-line scrolling at 390px and 412px. Browser sends use
-synthetic HTTP and WebSocket responses. Validation also covers the frontend
-build, UI, web-core and local-web type checks, and the chat scroll fixture.
-Physical devices and the production deployment are outside this validation.
+The desktop composer stays centered below the transcript. Its actual rendered
+height controls a live sidebar for reviewing long drafts. The Chromium fixture
+in `scripts/testing/mobile-send-browser.mjs` checks typed and wrapped drafts,
+the four-line boundary, sidebar closure, draft focus on resize, and sending
+with synthetic HTTP and WebSocket responses. Phone cases cover 390px and 412px.
+The public review runs the branch frontend against a sample workspace.
 
 # Codex model picker, December 23
 

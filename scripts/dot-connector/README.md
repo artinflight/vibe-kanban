@@ -1,3 +1,7 @@
+For existing sessions use the [versioned Green follow-up overlay](followup-recovery/README.md).
+Verify its installed fingerprint before any connector or backend release.
+The historical connector snapshots below predate this dispatch path.
+
 > Current deployed source custody and offline current-contract validation: [snapshot](deployed-20261029/README.md), `python3 -B scripts/dot-connector/verify_deployed_snapshot.py`. The overlay installation notes below describe preparation before deployment; do not reapply them to an already integrated adapter.
 
 > October17 exact execution Stop: see [the current guarded control and deployment gates](../../DOT_STOP_CONTROL.md).

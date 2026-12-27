@@ -1,0 +1,15 @@
+[Unit]
+Description=Read one Vibe workspace process snapshot
+
+[Service]
+ExecStart=/usr/bin/python3 -B -E -s /home/mcp/code/vibe-dot-connector/followup_boundary.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=6
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=~@mount @reboot @swap @privileged @resources

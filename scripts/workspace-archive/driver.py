@@ -50,8 +50,24 @@ def configuration(path):
     return value, dict(path=str(path), sha256=hashlib.sha256(raw).hexdigest())
 
 
+def check_archive_scope(value, workspace, action):
+    # A canary release may admit exactly its reviewed workspace set. Recovery
+    # remains available for every existing generation and retained input.
+    if action != 'archive' or 'archive_workspace_ids' not in value:
+        return
+    allowed = value['archive_workspace_ids']
+    if (not isinstance(allowed, list) or not allowed
+            or any(not isinstance(item, str) or str(uuid.UUID(item)) != item for item in allowed)
+            or len(set(allowed)) != len(allowed)):
+        raise ValueError('Exact nonempty archive workspace scope required')
+    if workspace not in allowed:
+        raise ValueError('Workspace is outside the configured archive scope')
+
+
 def run(path, workspace, action):
     value, reference = configuration(path)
+    workspace = str(uuid.UUID(workspace))
+    check_archive_scope(value, workspace, action)
     from contextlib import closing, redirect_stdout
     from authority import WorkspaceAuthority
     from catalog import Catalog
@@ -61,7 +77,6 @@ def run(path, workspace, action):
     from shared_dependency import SharedGit
     from shared_files import SharedFiles
     import provider_factory
-    workspace = str(uuid.UUID(workspace))
     # The sole stdout object is the backend's bounded receipt. Provider chatter
     # cannot masquerade as success or expose private diagnostics in the UI.
     with redirect_stdout(sys.stderr), Custody(value['custody_root'], workspace, exclusive=True) as custody:

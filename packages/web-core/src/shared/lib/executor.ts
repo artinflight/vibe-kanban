@@ -4,7 +4,6 @@ import type {
   ExecutorConfigs,
   ExecutorProfile,
   ExecutorAction,
-  ExecutorProfileId,
   ExecutionProcess,
 } from 'shared/types';
 
@@ -37,8 +36,8 @@ export function getSortedExecutorVariantKeys(
  * Treats null/undefined variant as equivalent to "DEFAULT".
  */
 export function areProfilesEqual(
-  a: ExecutorProfileId | null | undefined,
-  b: ExecutorProfileId | null | undefined
+  a: Pick<ExecutorConfig, 'executor' | 'variant'> | null | undefined,
+  b: Pick<ExecutorConfig, 'executor' | 'variant'> | null | undefined
 ): boolean {
   if (!a || !b) return a === b;
   if (a.executor !== b.executor) return false;
@@ -95,12 +94,75 @@ export function executorConfigFromAction(
 export function getLatestConfigFromProcesses(
   processes: ExecutionProcess[] | undefined
 ): ExecutorConfig | null {
-  if (!processes?.length) return null;
-  return (
-    processes
-      .slice()
-      .reverse()
-      .map((p) => executorConfigFromAction(p.executor_action ?? null))
-      .find((c) => c !== null) ?? null
-  );
+  return latestExecutorSelection(processes)?.config ?? null;
+}
+
+// Processes are ordered oldest first. A script or a rolled-back turn must
+// not become the owner of the composer's saved choices.
+export function latestExecutorSelection(
+  processes: ExecutionProcess[] | undefined,
+  sessionId?: string
+) {
+  if (!processes) return null;
+  for (let i = processes.length - 1; i >= 0; i--) {
+    const process = processes[i];
+    if (process.dropped || (sessionId && process.session_id !== sessionId))
+      continue;
+    const config = executorConfigFromAction(process.executor_action ?? null);
+    if (config) return { process, config };
+  }
+  return null;
+}
+
+export function currentDraftConfig(
+  draft: ExecutorConfig | null | undefined,
+  updatedAt: string | undefined,
+  last: ReturnType<typeof latestExecutorSelection>
+) {
+  if (!draft || !last) return draft;
+  // Only the settings expire. The editor still owns the complete draft text.
+  if (
+    updatedAt &&
+    Date.parse(updatedAt) < Date.parse(last.process.created_at)
+  ) {
+    return undefined;
+  }
+  // Older picker versions saved just the changed field. Associate a
+  // reasoning-only edit with its original model before checking for a match.
+  if (
+    draft.model_id == null &&
+    draft.reasoning_id != null &&
+    areProfilesEqual(draft, last.config)
+  ) {
+    return { ...draft, model_id: last.config.model_id };
+  }
+  return draft;
+}
+
+export function updateExecutorSelection(
+  config: ExecutorConfig,
+  partial: Partial<ExecutorConfig>
+): ExecutorConfig {
+  const next = { ...config, ...partial };
+  if (
+    ('model_id' in partial || 'reasoning_id' in partial) &&
+    !('routing' in partial)
+  ) {
+    next.routing = {
+      floor: 'assessed',
+      denied_models: [],
+      allow_escalation: false,
+      ...config.routing,
+      // Manual edits keep recommendations enabled but lock Auto.
+      mode: config.routing?.mode === 'shadow' ? 'shadow' : 'manual',
+    };
+  }
+  if (
+    'model_id' in partial &&
+    partial.model_id !== config.model_id &&
+    !('reasoning_id' in partial)
+  ) {
+    delete next.reasoning_id;
+  }
+  return next;
 }

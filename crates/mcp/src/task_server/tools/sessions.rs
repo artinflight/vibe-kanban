@@ -2,6 +2,7 @@ use db::models::{
     execution_process::{ExecutionProcess, ExecutionProcessStatus},
     session::Session,
 };
+use executors::{executors::BaseCodingAgent, profile::ExecutorConfig};
 use rmcp::{
     ErrorData, handler::server::wrapper::Parameters, model::CallToolResult, schemars, tool,
     tool_router,
@@ -75,25 +76,21 @@ struct RunCodingAgentInSessionRequest {
     session_id: Uuid,
     #[schemars(description = "Prompt for the coding agent")]
     prompt: String,
+    #[schemars(description = "Optional model override. Omit to inherit the selected model.")]
+    model_id: Option<String>,
+    #[schemars(
+        description = "Optional reasoning effort override. Omit to inherit the selected effort."
+    )]
+    reasoning_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct FollowUpPayload {
     prompt: String,
-    executor_config: ExecutorConfigPayload,
+    executor_config: ExecutorConfig,
     retry_process_id: Option<Uuid>,
     force_when_dirty: Option<bool>,
     perform_git_reset: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-struct ExecutorConfigPayload {
-    executor: String,
-    variant: Option<String>,
-    model_id: Option<String>,
-    agent_id: Option<String>,
-    reasoning_id: Option<String>,
-    permission_policy: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -257,9 +254,12 @@ impl McpServer {
     )]
     async fn run_session_prompt(
         &self,
-        Parameters(RunCodingAgentInSessionRequest { session_id, prompt }): Parameters<
-            RunCodingAgentInSessionRequest,
-        >,
+        Parameters(RunCodingAgentInSessionRequest {
+            session_id,
+            prompt,
+            model_id,
+            reasoning_id,
+        }): Parameters<RunCodingAgentInSessionRequest>,
     ) -> Result<CallToolResult, ErrorData> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -284,7 +284,13 @@ impl McpServer {
             );
         }
 
-        let executor_config = match Self::executor_config_payload_for_session(&session) {
+        if session.id != session_id {
+            return Self::err("Session identity mismatch", None);
+        }
+        let executor_config = match self
+            .executor_config_for_session(&session, model_id, reasoning_id)
+            .await
+        {
             Ok(config) => config,
             Err(error_result) => return Ok(Self::tool_error(error_result)),
         };
@@ -298,11 +304,11 @@ impl McpServer {
         };
 
         let url = self.url(&format!("/api/sessions/{session_id}/follow-up"));
-        let execution_process: ExecutionProcess =
-            match self.send_json(self.client.post(&url).json(&payload)).await {
-                Ok(value) => value,
-                Err(error_result) => return Ok(Self::tool_error(error_result)),
-            };
+        let request = self.client.post(&url).json(&payload);
+        let execution_process: ExecutionProcess = match self.send_json(request).await {
+            Ok(value) => value,
+            Err(error_result) => return Ok(Self::tool_error(error_result)),
+        };
 
         let execution_id = execution_process.id.to_string();
         let execution = match Self::serialize_execution_process(&execution_process) {
@@ -357,17 +363,21 @@ impl McpServer {
 }
 
 impl McpServer {
-    fn executor_config_payload_for_session(
+    async fn executor_config_for_session(
+        &self,
         session: &Session,
-    ) -> Result<ExecutorConfigPayload, super::ToolError> {
-        Ok(ExecutorConfigPayload {
-            executor: Self::normalize_executor_name(session.executor.as_deref())?,
-            variant: None,
-            model_id: None,
-            agent_id: None,
-            reasoning_id: None,
-            permission_policy: None,
-        })
+        model_id: Option<String>,
+        reasoning_id: Option<String>,
+    ) -> Result<ExecutorConfig, super::ToolError> {
+        let executor = Self::normalize_executor_name(session.executor.as_deref())?;
+        Self::validate_selection(&executor, model_id.as_deref(), reasoning_id.as_deref())?;
+        let mut request = ExecutorConfig::new(Self::parse_executor_agent(&executor)?);
+        request.model_id = model_id;
+        request.reasoning_id = reasoning_id;
+        if request.executor == BaseCodingAgent::Codex {
+            return super::codex_selection::resolve(self, session, request).await;
+        }
+        Ok(request)
     }
 
     fn session_summary(&self, session: Session) -> SessionSummary {

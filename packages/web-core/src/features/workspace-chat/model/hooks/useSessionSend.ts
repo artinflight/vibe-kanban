@@ -98,13 +98,17 @@ export function useSessionSend({
         if (!sessionId) return false;
         setIsSendingFollowUp(true);
         try {
-          await sessionsApi.followUp(sessionId, {
-            prompt: trimmed,
-            executor_config: executorConfig,
-            retry_process_id: null,
-            force_when_dirty: null,
-            perform_git_reset: null,
-          });
+          await sessionsApi.followUp(
+            sessionId,
+            {
+              prompt: trimmed,
+              executor_config: executorConfig,
+              retry_process_id: null,
+              force_when_dirty: null,
+              perform_git_reset: null,
+            },
+            workspaceId
+          );
           void queryClient.invalidateQueries({
             queryKey: workspaceSummaryKeys.all,
           });

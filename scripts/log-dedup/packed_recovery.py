@@ -57,6 +57,14 @@ def validate_checkpoint_name(name):
     return name
 
 
+def software_checkpoint_name(role, offset):
+    """Use the same checked name for preflight and software capture."""
+    if (not isinstance(role, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,31}', role)
+            or type(offset) is not int or not 0 <= offset < 10**10):
+        raise ValueError('Bounded software role and offset required')
+    return validate_checkpoint_name(f'SOFTWARE_{role.upper()}_{offset:010d}')
+
+
 def checkpoint_once(folder, name, rows, *, guard, capture, restore, progress):
     """Persist intent, capture and restore separately; never replay uncertain work."""
     folder = Path(folder)

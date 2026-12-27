@@ -38,6 +38,11 @@ const formatRelativeElapsed = (dateString: string): string => {
 export interface WorkspaceSummaryProps extends DotActivityState {
   name: string;
   workspaceId?: string;
+  selection?: {
+    selected: ReadonlySet<string>;
+    pending: boolean;
+    toggle: (id: string) => void;
+  };
   dotManaged?: boolean;
   filesChanged?: number;
   linesAdded?: number;
@@ -66,6 +71,7 @@ export interface WorkspaceSummaryProps extends DotActivityState {
 export function WorkspaceSummary({
   name,
   workspaceId,
+  selection,
   filesChanged,
   linesAdded,
   linesRemoved,
@@ -93,6 +99,21 @@ export function WorkspaceSummary({
 }: WorkspaceSummaryProps) {
   const { t } = useTranslation('common');
   const phone = usePhoneLayout();
+  const toggle =
+    selection && workspaceId ? () => selection.toggle(workspaceId) : undefined;
+  const checkbox = selection && workspaceId && (
+    <input
+      type="checkbox"
+      aria-label={'Select ' + name}
+      className={cn(
+        'absolute z-10 cursor-pointer',
+        phone ? 'left-7 top-8 size-5' : 'right-half top-half size-4'
+      )}
+      checked={selection.selected.has(workspaceId)}
+      disabled={selection.pending}
+      onChange={toggle}
+    />
+  );
   const hasChanges = filesChanged !== undefined && filesChanged > 0;
   const hasDotActivity = dotUnreadCount > 0 || dotNeedsAttentionCount > 0;
   const isFailed =
@@ -136,12 +157,13 @@ export function WorkspaceSummary({
         )}
         data-selected={isActive}
       >
+        {checkbox}
         <button
           type="button"
           data-workspace-title
           className="phone-workspace-open w-full !pb-0"
           aria-current={isActive ? 'page' : undefined}
-          onClick={onClick}
+          onClick={toggle ?? onClick}
         >
           <span
             className={cn(
@@ -173,7 +195,7 @@ export function WorkspaceSummary({
         >
           <button
             type="button"
-            onClick={onClick}
+            onClick={toggle ?? onClick}
             aria-label={name}
             className="min-w-0 flex-1 text-left"
           >
@@ -219,6 +241,7 @@ export function WorkspaceSummary({
         className
       )}
     >
+      {checkbox}
       {/* Selection indicator - thin colored tab on the left */}
       <div
         className={cn(
@@ -230,7 +253,7 @@ export function WorkspaceSummary({
         type="button"
         data-workspace-title
         aria-current={isActive ? 'page' : undefined}
-        onClick={onClick}
+        onClick={toggle ?? onClick}
         className={cn(
           'flex w-full min-w-0 cursor-pointer flex-col text-left px-base pt-half transition-all duration-150 text-normal',
           !showMetadata && 'pb-half'
@@ -239,6 +262,7 @@ export function WorkspaceSummary({
         <div
           className={cn(
             'w-full overflow-hidden whitespace-nowrap',
+            checkbox && 'pr-5',
             !summary && 'text-normal'
           )}
           style={{
@@ -258,7 +282,7 @@ export function WorkspaceSummary({
         >
           <button
             type="button"
-            onClick={onClick}
+            onClick={toggle ?? onClick}
             aria-label={name}
             className="min-w-0 flex-1 cursor-pointer text-left text-normal"
           >

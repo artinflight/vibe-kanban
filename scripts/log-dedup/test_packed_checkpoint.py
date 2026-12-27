@@ -44,13 +44,25 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.root.iterdir()], ['source'])
 
     def test_software_part_names_pass_preflight(self):
-        for variant in ('main', 'fallback', 'protected'):
+        for variant in ('candidate', 'main', 'fallback', 'protected'):
             for offset in (0, 16 * 1024**2, 128 * 1024**2):
-                name = f'SOFTWARE_{variant.upper()}_{offset}'
+                name = recovery.software_checkpoint_name(variant, offset)
                 self.assertEqual(recovery.validate_checkpoint_name(name), name)
         for invalid in ('lowercase', 'X' * 81, '../FILE', None):
             with self.assertRaises(ValueError):
                 recovery.validate_checkpoint_name(invalid)
+
+    def test_planned_candidate_name_reaches_actual_capture(self):
+        name = recovery.software_checkpoint_name('candidate', 0)
+        recovery.checkpoint_once(self.root, name, [self.row], guard=lambda: None,
+                                 capture=self.capture, restore=self.restore,
+                                 progress=lambda *args: None)
+        self.assertEqual(self.calls, ['capture', 'restore'])
+        self.assertTrue((self.root/(name+'_VERIFIED.private.json')).is_file())
+        for role, offset in [('Candidate', 0), ('../candidate', 0), ('main', -1),
+                             ('main', True), ('main', 10**10)]:
+            with self.assertRaises(ValueError):
+                recovery.software_checkpoint_name(role, offset)
 
     def test_exact_restore_and_no_repeat(self):
         self.run_checkpoint()

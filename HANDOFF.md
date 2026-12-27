@@ -1,3 +1,7 @@
+# Current release preparation
+
+Continue the isolated release/unified-restart-20261227 candidate. Source backfills and live UI reconciliation are in progress; do not deploy this source milestone. Preserve the existing managed workspaces, private history bindings and Nightly owners. See RELEASE_CANDIDATE_20261227.md for remaining gates.
+
 # Workspace reply layout
 
 [PR #308](https://github.com/artinflight/vibe-kanban/pull/308) keeps the editor

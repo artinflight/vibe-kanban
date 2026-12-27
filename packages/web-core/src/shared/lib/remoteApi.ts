@@ -119,6 +119,172 @@ export interface BulkUpdateProjectItem {
   changes: Partial<UpdateProjectRequest>;
 }
 
+// The local compatibility API already persists enabled issue flags. Store the
+// parent and sibling order in one flag so the two fields round-trip together.
+const LOCAL_ISSUE_PARENT = 'local_issue_parent/';
+const ISSUE_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+type IssueFields = Record<string, unknown>;
+
+function issueMetadata(value: unknown): IssueFields {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as IssueFields)
+    : {};
+}
+
+function readIssueParent(issue: IssueFields) {
+  const flags = issueMetadata(issueMetadata(issue.extension_metadata).vk_flags);
+  const flag = Object.keys(flags).find(
+    (key) => key.startsWith(LOCAL_ISSUE_PARENT) && flags[key] === true
+  );
+  if (!flag) {
+    return {
+      flagged: false,
+      parent:
+        typeof issue.parent_issue_id === 'string'
+          ? issue.parent_issue_id
+          : null,
+      order: issue.parent_issue_sort_order,
+    };
+  }
+  const [parent, rawOrder] = flag.slice(LOCAL_ISSUE_PARENT.length).split('/');
+  const order = rawOrder ? Number(rawOrder) : NaN;
+  return {
+    flagged: true,
+    parent: ISSUE_ID_PATTERN.test(parent) ? parent : null,
+    order: Number.isFinite(order) ? order : null,
+  };
+}
+
+export function readLocalIssueHierarchy<T extends IssueFields>(rows: T[]): T[] {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return rows.map((row) => {
+    const link = readIssueParent(row);
+    if (!link.flagged) return row;
+    const visited = new Set([row.id]);
+    let ancestor = link.parent;
+    while (ancestor) {
+      const parent = byId.get(ancestor);
+      if (
+        !parent ||
+        parent.project_id !== row.project_id ||
+        visited.has(ancestor)
+      ) {
+        return { ...row, parent_issue_id: null, parent_issue_sort_order: null };
+      }
+      visited.add(ancestor);
+      ancestor = readIssueParent(parent).parent;
+    }
+    return {
+      ...row,
+      parent_issue_id: link.parent,
+      parent_issue_sort_order: link.parent ? link.order : null,
+    };
+  });
+}
+
+export async function prepareLocalIssueWrites(
+  projectId: string | undefined,
+  writes: IssueFields[],
+  create = false
+): Promise<IssueFields[]> {
+  const hasHierarchy = (changes: IssueFields) =>
+    'parent_issue_id' in changes || 'parent_issue_sort_order' in changes;
+  const needsSnapshot = (write: IssueFields) =>
+    create
+      ? write.parent_issue_id != null
+      : hasHierarchy(write) || 'extension_metadata' in write;
+  if (!projectId || hasRemoteApiUrl() || !writes.some(needsSnapshot))
+    return writes;
+
+  const result = await makeRequest(
+    `/v1/fallback/issues?project_id=${encodeURIComponent(projectId)}`,
+    { cache: 'no-store' }
+  );
+  if (!result.ok)
+    throw new Error('Could not load current local issue hierarchy');
+  const payload = (await result.json()) as { issues: IssueFields[] };
+  const current = new Map(payload.issues.map((issue) => [issue.id, issue]));
+  const pendingParents = new Map<unknown, string | null>();
+
+  const updates = writes.map((write) => {
+    if (!needsSnapshot(write)) return write;
+    const { parent_issue_id, parent_issue_sort_order, ...rest } = write;
+    const issue = current.get(write.id);
+    if (!create && issue?.project_id !== projectId) {
+      throw new Error('Issue is unavailable in this local project');
+    }
+
+    const storedMetadata = issueMetadata(issue?.extension_metadata);
+    const metadata = {
+      ...issueMetadata(
+        'extension_metadata' in rest ? rest.extension_metadata : storedMetadata
+      ),
+    };
+    const flags = { ...issueMetadata(metadata.vk_flags) };
+    for (const flag of Object.keys(flags)) {
+      if (flag.startsWith(LOCAL_ISSUE_PARENT)) delete flags[flag];
+    }
+    if (!hasHierarchy(write)) {
+      for (const [flag, value] of Object.entries(
+        issueMetadata(storedMetadata.vk_flags)
+      )) {
+        if (flag.startsWith(LOCAL_ISSUE_PARENT)) flags[flag] = value;
+      }
+      return {
+        ...rest,
+        extension_metadata: { ...metadata, vk_flags: flags },
+      };
+    }
+
+    const previous = issue ? readIssueParent(issue) : null;
+    const parent =
+      'parent_issue_id' in write ? parent_issue_id : (previous?.parent ?? null);
+    const order =
+      'parent_issue_sort_order' in write
+        ? parent_issue_sort_order
+        : parent === previous?.parent
+          ? previous?.order
+          : null;
+    if (
+      parent !== null &&
+      (typeof parent !== 'string' || !ISSUE_ID_PATTERN.test(parent))
+    ) {
+      throw new Error('Invalid parent issue ID');
+    }
+    pendingParents.set(write.id, parent);
+
+    const position =
+      parent && typeof order === 'number' && Number.isFinite(order)
+        ? `/${order}`
+        : '';
+    if (parent || previous?.parent || previous?.flagged) {
+      flags[`${LOCAL_ISSUE_PARENT}${parent ?? 'none'}${position}`] = true;
+    }
+    return {
+      ...rest,
+      extension_metadata: { ...metadata, vk_flags: flags },
+    };
+  });
+
+  for (const [id, parent] of pendingParents) {
+    const visited = new Set([id]);
+    let ancestor = parent;
+    while (ancestor) {
+      const issue = current.get(ancestor);
+      if (visited.has(ancestor))
+        throw new Error('Issue hierarchy cannot contain cycles');
+      if (!issue || issue.project_id !== projectId) {
+        throw new Error('Parent issue must belong to the same project');
+      }
+      visited.add(ancestor);
+      ancestor = pendingParents.has(ancestor)
+        ? (pendingParents.get(ancestor) ?? null)
+        : readIssueParent(issue).parent;
+    }
+  }
+  return updates;
+}
+
 export async function bulkUpdateProjects(
   updates: BulkUpdateProjectItem[]
 ): Promise<void> {
@@ -135,13 +301,16 @@ export async function bulkUpdateProjects(
 }
 
 export async function bulkUpdateIssues(
-  updates: BulkUpdateIssueItem[]
+  updates: BulkUpdateIssueItem[],
+  projectId?: string
 ): Promise<void> {
+  const writes = await prepareLocalIssueWrites(
+    projectId,
+    updates.map((u) => ({ id: u.id, ...u.changes }))
+  );
   const response = await makeRequest('/v1/issues/bulk', {
     method: 'POST',
-    body: JSON.stringify({
-      updates: updates.map((u) => ({ id: u.id, ...u.changes })),
-    }),
+    body: JSON.stringify({ updates: writes }),
   });
   if (!response.ok) {
     const error = await response.json();

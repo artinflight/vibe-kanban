@@ -126,7 +126,7 @@ enum ResumeWireRequest<'a, T> {
 fn narrow_resume_supported(runtime: Option<&str>) -> bool {
     // Native userAgent uses the initialize caller's clientInfo.name. Vibe
     // initializes as vibe-codex-executor; both names identify the qualified
-    // 0.159.2 and 0.166.0 runtimes. Keep every other version on the original wire path.
+    // 0.159.2, 0.166.0 and 0.177.4 runtimes. Keep every other version on the original wire path.
     matches!(
         runtime.and_then(|s| s.split_ascii_whitespace().next()),
         Some(
@@ -134,6 +134,8 @@ fn narrow_resume_supported(runtime: Option<&str>) -> bool {
                 | "vibe-codex-executor/0.159.2"
                 | "codex_cli_rs/0.166.0"
                 | "vibe-codex-executor/0.166.0"
+                | "codex_cli_rs/0.177.4"
+                | "vibe-codex-executor/0.177.4"
         )
     )
 }
@@ -181,6 +183,7 @@ pub struct AppServerClient {
     log_writer: LogWriter,
     approvals: Option<Arc<dyn ExecutorApprovalService>>,
     thread_id: Mutex<Option<String>>,
+    compact_thread_id: OnceLock<String>,
     current_turn_id: Mutex<Option<String>>,
     pending_feedback: Mutex<VecDeque<String>>,
     auto_approve: bool,
@@ -540,6 +543,7 @@ impl AppServerClient {
             routed_effort: OnceLock::new(),
             pending_plan: Mutex::new(None),
             thread_id: Mutex::new(None),
+            compact_thread_id: OnceLock::new(),
             current_turn_id: Mutex::new(None),
             pending_feedback: Mutex::new(VecDeque::new()),
             repo_context,
@@ -1452,6 +1456,11 @@ impl AppServerClient {
         &self,
         thread_id: String,
     ) -> Result<ThreadCompactStartResponse, ExecutorError> {
+        // A standalone /compact has no chat session registered. Bind it before
+        // dispatch without enabling feedback, goal turns or commit reminders.
+        self.compact_thread_id
+            .set(thread_id.clone())
+            .map_err(|_| io::Error::other("Compaction already requested"))?;
         let request = ClientRequest::ThreadCompactStart {
             request_id: self.next_request_id(),
             params: ThreadCompactStartParams { thread_id },
@@ -2789,6 +2798,17 @@ impl JsonRpcCallbacks for AppServerClient {
             if let Some(params) = notification.params
                 && let Ok(completed) = serde_json::from_value::<GoalTurnCompleted>(params)
             {
+                if let Some(thread_id) = self.compact_thread_id.get() {
+                    if thread_id != &completed.thread_id {
+                        return Ok(false);
+                    }
+                    return match completed.turn.status {
+                        TurnStatus::Completed => Ok(true),
+                        _ => Err(ExecutorError::Io(io::Error::other(
+                            "Codex compaction did not complete",
+                        ))),
+                    };
+                }
                 if self.thread_id.lock().await.as_deref() != Some(completed.thread_id.as_str()) {
                     return Ok(false);
                 }
@@ -3069,6 +3089,54 @@ for line in sys.stdin:
             .collect()
     }
 
+    #[tokio::test]
+    async fn compact_finishes_only_on_its_own_terminal_event() {
+        let (client, child, stderr, _log, cancel) =
+            spawn_resume_fixture("codex_cli_rs/0.116.0 (synthetic)").await;
+        let resumed = client
+            .thread_resume(ThreadResumeParams {
+                thread_id: "thread-fixture".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        client
+            .thread_compact_start(resumed.thread.id)
+            .await
+            .unwrap();
+
+        // The app server stays open after the notification. Waiting for EOF
+        // would leave Vibe running indefinitely, even after a rejection.
+        let completed = |thread: &str, status: &str| JSONRPCNotification {
+            method: "turn/completed".into(),
+            params: Some(serde_json::json!({
+                "threadId": thread,
+                "turn": {"id": "compact", "status": status, "items": []}
+            })),
+        };
+        for (thread, status, expected) in [
+            ("another-thread", "failed", Some(false)),
+            ("another-thread", "completed", Some(false)),
+            ("thread-fixture", "failed", None),
+            ("thread-fixture", "interrupted", None),
+            ("thread-fixture", "completed", Some(true)),
+        ] {
+            let notification = completed(thread, status);
+            let raw = serde_json::to_string(&notification).unwrap();
+            let result = client
+                .on_notification(client.rpc(), &raw, notification)
+                .await;
+            assert_eq!(result.ok(), expected, "{thread} {status}");
+        }
+        let requests = finish_resume_fixture(child, stderr, cancel).await;
+        assert_eq!(requests.last().unwrap()["method"], "thread/compact/start");
+        assert_eq!(
+            requests.last().unwrap()["params"]["threadId"],
+            "thread-fixture"
+        );
+        assert!(!requests.iter().any(|r| r["method"] == "turn/start"));
+    }
+
     #[test]
     fn resume_wire_is_narrow_only_for_verified_native_version() {
         let request = ClientRequest::ThreadResume {
@@ -3086,6 +3154,8 @@ for line in sys.stdin:
             "codex_cli_rs/0.159.2 (synthetic)",
             "vibe-codex-executor/0.159.2 (Ubuntu 24.4.0; x86_64) dumb (vibe-codex-executor; 0.1.42)",
             "codex_cli_rs/0.166.0 (synthetic)",
+            "codex_cli_rs/0.177.4 (synthetic)",
+            "vibe-codex-executor/0.177.4 (Ubuntu 24.4.0; x86_64) dumb (vibe-codex-executor; 0.1.42)",
             "vibe-codex-executor/0.166.0 (Ubuntu 24.4.0; x86_64) dumb (vibe-codex-executor; 0.1.42)",
         ] {
             let mut narrow = serde_json::to_value(
@@ -3112,6 +3182,8 @@ for line in sys.stdin:
             Some("vibe-codex-executor/0.162.1"),
             Some("codex_cli_rs/0.166.00"),
             Some("vibe-codex-executor/0.166.0-extra"),
+            Some("codex_cli_rs/0.177.40"),
+            Some("vibe-codex-executor/0.177.4-extra"),
             Some("unknown-client/0.159.2"),
             Some("vibe-codex-executor/0.159.2-extra"),
         ] {
@@ -3151,6 +3223,14 @@ for line in sys.stdin:
     async fn actual_client_narrows_current_vibe_0166_resumes() {
         assert_client_narrows_resumes(
             "vibe-codex-executor/0.166.0 (Ubuntu 24.4.0; x86_64) dumb (vibe-codex-executor; 0.1.42)",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn actual_client_narrows_qualified_01774_resumes() {
+        assert_client_narrows_resumes(
+            "vibe-codex-executor/0.177.4 (Ubuntu 24.4.0; x86_64) dumb (vibe-codex-executor; 0.1.42)",
         )
         .await;
     }

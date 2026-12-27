@@ -92,6 +92,10 @@ import {
 } from '@/shared/dialogs/command-bar/selections/repoSelection';
 import { fetchAttachmentSasUrl } from '@/shared/lib/remoteApi';
 import { writeClipboardViaBridge } from '@/shared/lib/clipboard';
+import {
+  ComposerPrediction,
+  type ComposerPredictionProps,
+} from './ComposerPrediction';
 import { ReadOnlyCodeBlockCopyPlugin } from '@/shared/components/ReadOnlyCodeBlockCopyPlugin';
 import type { SendMessageShortcut } from 'shared/types';
 import type { BaseCodingAgent } from 'shared/types';
@@ -101,6 +105,7 @@ export type SerializedEditorState = string;
 
 type WysiwygProps = {
   placeholder?: string;
+  prediction?: ComposerPredictionProps;
   /** Markdown string representing the editor content */
   value: SerializedEditorState;
   onChange?: (state: SerializedEditorState) => void;
@@ -299,6 +304,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
   function WYSIWYGEditor(
     {
       placeholder = '',
+      prediction,
       value,
       onChange,
       onEditorStateChange,
@@ -545,6 +551,8 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
       [onPasteFiles, disabled]
     );
 
+    const preview = !disabled && !value ? prediction : undefined;
+
     // Memoized placeholder element
     const placeholderElement = useMemo(
       () => (
@@ -579,19 +587,29 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                   />
                   {!disabled && !showStaticToolbar && <ToolbarPlugin />}
 
-                  <div className="relative">
+                  <div className={cn('relative', preview && 'grid')}>
                     <RichTextPlugin
                       contentEditable={
                         <ContentEditable
                           ref={contentEditableRef}
-                          className={cn('outline-none', className)}
+                          className={cn(
+                            'outline-none',
+                            preview && 'col-start-1 row-start-1 min-w-0',
+                            className
+                          )}
                           aria-label={
                             disabled ? 'Markdown content' : 'Markdown editor'
                           }
                           onPasteCapture={handlePaste}
                         />
                       }
-                      placeholder={placeholderElement}
+                      placeholder={
+                        preview ? (
+                          <ComposerPrediction {...preview} />
+                        ) : (
+                          placeholderElement
+                        )
+                      }
                       ErrorBoundary={LexicalErrorBoundary}
                     />
                     {disabled && <ReadOnlyCodeBlockCopyPlugin />}

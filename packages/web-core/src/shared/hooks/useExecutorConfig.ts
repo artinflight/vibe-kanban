@@ -5,13 +5,12 @@ import {
   type ExecutorProfile,
   type ExecutorProfileId,
 } from 'shared/types';
-import { getVariantOptions } from '@/shared/lib/executor';
-import { usePresetOptions } from '@/shared/hooks/usePresetOptions';
 import {
-  DEFAULT_CODEX_MODEL_ID,
-  DEFAULT_CODEX_REASONING_ID,
-  applyFrontendCodexDefault,
-} from '@/shared/lib/codexModelSelector';
+  getVariantOptions,
+  updateExecutorSelection,
+} from '@/shared/lib/executor';
+import { usePresetOptions } from '@/shared/hooks/usePresetOptions';
+import { codexSelection } from '@/shared/lib/codexSelection';
 
 function getProfileKey(
   executor: BaseCodingAgent | null,
@@ -28,23 +27,6 @@ const OVERRIDE_FIELDS = [
   'permission_policy',
   'routing',
 ] as const;
-
-const DEFAULT_CODEX_OVERRIDES: Partial<ExecutorConfig> = {
-  model_id: DEFAULT_CODEX_MODEL_ID,
-  reasoning_id: 'high',
-};
-
-export function getDefaultExecutorOverride(
-  executor: BaseCodingAgent,
-  field: (typeof OVERRIDE_FIELDS)[number],
-  modelId?: string | null
-): ExecutorConfig[(typeof OVERRIDE_FIELDS)[number]] | undefined {
-  if (executor !== BaseCodingAgent.CODEX) return undefined;
-  if (field === 'reasoning_id' && modelId === DEFAULT_CODEX_MODEL_ID) {
-    return DEFAULT_CODEX_REASONING_ID;
-  }
-  return DEFAULT_CODEX_OVERRIDES[field];
-}
 
 /**
  * Resolves effective executor.
@@ -166,16 +148,31 @@ function useEffectiveOverrides(
         ) === profileKey
       : false;
 
-    const defaultCodexVariant =
-      effectiveExecutor === BaseCodingAgent.CODEX &&
-      (resolvedVariant === null || resolvedVariant === 'DEFAULT');
-
     const resolved: ExecutorConfig = {
       executor: effectiveExecutor,
       variant: resolvedVariant,
     };
 
+    const isCodex = effectiveExecutor === BaseCodingAgent.CODEX;
+    if (isCodex) {
+      // Only store intentional overrides. The selector displays the profile
+      // values and the executor supplies them even while presets are loading.
+      const saved = scratchMatches
+        ? scratchConfig
+        : !isNewSession &&
+            sessionConfig &&
+            getProfileKey(
+              sessionConfig.executor,
+              sessionConfig.variant ?? null
+            ) === profileKey
+          ? sessionConfig
+          : null;
+      Object.assign(resolved, codexSelection(userSelections, saved));
+    }
+
     for (const field of OVERRIDE_FIELDS) {
+      if (isCodex && (field === 'model_id' || field === 'reasoning_id'))
+        continue;
       if (field === 'routing') {
         // Restore this chat's explicit choice first. New Codex chats default to
         // recommendations only; never inherit routing from an unrelated chat.
@@ -205,39 +202,18 @@ function useEffectiveOverrides(
       const lastUsedModelMatches =
         !modelMustMatch || lastUsedConfig?.model_id === resolved.model_id;
 
-      const draftValue =
-        scratchMatches && scratchModelMatches
-          ? scratchConfig?.[field]
-          : undefined;
-      const savedDraftSelection =
-        isNewSession &&
-        defaultCodexVariant &&
-        (field === 'model_id' || modelMustMatch) &&
-        draftValue != null;
-      const presetValue =
-        defaultCodexVariant &&
-        modelMustMatch &&
-        resolved.model_id !== DEFAULT_CODEX_MODEL_ID
-          ? undefined
-          : presetOptions?.[field];
-
       const value =
         field in userSelections
           ? userSelections[field]
-          : savedDraftSelection
-            ? draftValue
-            : preferPresetOverrides && presetValue !== undefined
-              ? presetValue
-              : (draftValue ??
-                (lastUsedMatches && lastUsedModelMatches
-                  ? lastUsedConfig?.[field]
-                  : undefined) ??
-                (variantWasUserSelected ? presetValue : undefined) ??
-                getDefaultExecutorOverride(
-                  effectiveExecutor,
-                  field,
-                  resolved.model_id
-                ));
+          : preferPresetOverrides && presetOptions?.[field] !== undefined
+            ? presetOptions[field]
+            : ((scratchMatches && scratchModelMatches
+                ? scratchConfig?.[field]
+                : undefined) ??
+              (lastUsedMatches && lastUsedModelMatches
+                ? lastUsedConfig?.[field]
+                : undefined) ??
+              (variantWasUserSelected ? presetOptions?.[field] : undefined));
       if (value !== undefined) {
         (resolved as Record<string, unknown>)[field] = value;
       }
@@ -266,6 +242,7 @@ interface UseExecutorConfigOptions {
   sessionConfig?: ExecutorConfig | null;
   configExecutorProfile?: ExecutorProfileId | null;
   persistenceKey?: string | null;
+  selectionScope?: string;
   onPersist?: (config: ExecutorConfig) => void;
   preferPresetOverrides?: boolean;
   /** Apply recommendation defaults only when creating a new chat. */
@@ -337,17 +314,21 @@ export function useExecutorConfig({
   sessionConfig,
   configExecutorProfile,
   persistenceKey,
+  selectionScope,
   onPersist,
   preferPresetOverrides = false,
   isNewSession = false,
 }: UseExecutorConfigOptions): UseExecutorConfigResult {
+  const [scope, setScope] = useState(selectionScope);
   const [userSelections, setUserSelections] = useState<Partial<ExecutorConfig>>(
     () => readPersistedSelections(persistenceKey)
   );
-
-  useEffect(() => {
+  // Reset before rendering a different chat or its next execution. An
+  // effect would briefly render the old overrides in the new composer.
+  if (scope !== selectionScope) {
+    setScope(selectionScope);
     setUserSelections(readPersistedSelections(persistenceKey));
-  }, [persistenceKey]);
+  }
 
   const executor = useEffectiveExecutor(
     userSelections,
@@ -370,12 +351,6 @@ export function useExecutorConfig({
     executor.effective,
     variant.resolved
   );
-  const frontendPresetOptions = applyFrontendCodexDefault(
-    executor.effective,
-    variant.resolved,
-    presetOptions
-  );
-
   const executorConfig = useEffectiveOverrides(
     executor.effective,
     variant.resolved,
@@ -383,7 +358,7 @@ export function useExecutorConfig({
     scratchConfig,
     lastUsedConfig,
     variant.wasUserSelected,
-    frontendPresetOptions,
+    presetOptions,
     preferPresetOverrides,
     sessionConfig,
     isNewSession
@@ -444,52 +419,24 @@ export function useExecutorConfig({
     [executor.effective, persistenceKey, persist]
   );
 
-  // Model selector updates individual override fields (merge into existing).
-  // Changing model clears reasoning selection; other overrides are independent.
+  // Store a complete snapshot even when the picker only changed effort.
   const setOverrides = useCallback(
     (partial: Partial<ExecutorConfig>) => {
-      setUserSelections((prev) => {
-        const next = { ...prev, ...partial };
-        if (
-          ('model_id' in partial || 'reasoning_id' in partial) &&
-          !('routing' in partial)
-        ) {
-          const routing = prev.routing ?? executorConfig?.routing;
-          next.routing = {
-            floor: 'assessed',
-            denied_models: [],
-            allow_escalation: false,
-            ...routing,
-            // Shadow compares against the selected settings; editing those
-            // settings must keep recommendations on. Auto still locks manually.
-            mode: routing?.mode === 'shadow' ? 'shadow' : 'manual',
-          };
-        }
-        if ('model_id' in partial && !('reasoning_id' in partial)) {
-          delete next.reasoning_id;
-        }
-        const persistedConfig = executor.effective
-          ? {
-              ...next,
-              executor: executor.effective,
-              variant: variant.resolved,
-            }
-          : null;
-        // Persist with current effective executor/variant
-        if (persistedConfig) {
-          persist(persistedConfig);
-        }
-        writePersistedSelections(persistenceKey, next);
-        return next;
-      });
+      if (!executorConfig) return;
+      const next = updateExecutorSelection(executorConfig, partial);
+      // Keep inferred profile fields out of the user's explicit choices.
+      // Otherwise a picker edit would lock the create form to that profile.
+      const selections = { ...userSelections, ...partial };
+      if (next.routing) selections.routing = next.routing;
+      if ('model_id' in partial && !('reasoning_id' in partial)) {
+        if (next.reasoning_id === undefined) delete selections.reasoning_id;
+        else selections.reasoning_id = next.reasoning_id;
+      }
+      setUserSelections(selections);
+      writePersistedSelections(persistenceKey, selections);
+      persist(next);
     },
-    [
-      executor.effective,
-      executorConfig?.routing,
-      persistenceKey,
-      variant.resolved,
-      persist,
-    ]
+    [executorConfig, persistenceKey, persist, userSelections]
   );
 
   return {
@@ -498,7 +445,7 @@ export function useExecutorConfig({
     selectedVariant: variant.resolved,
     executorOptions: executor.options,
     variantOptions: variant.options,
-    presetOptions: frontendPresetOptions,
+    presetOptions,
     setExecutor,
     setVariant,
     setOverrides,

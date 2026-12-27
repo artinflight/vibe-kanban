@@ -77,9 +77,18 @@ class CheckpointTests(unittest.TestCase):
     def test_stall_and_deadline_are_one_problem_identity(self):
         first = self.snapshot(706)
         second = self.snapshot(1001)
-        self.assertEqual(first['state'], 'failure_recovery_pending')
+        self.assertEqual(first['state'], 'stalled')
         self.assertEqual((first['operation'], first['attempt'], first['state']),
                          (second['operation'], second['attempt'], second['state']))
+
+    def test_live_stall_is_distinct_from_later_real_failure(self):
+        row=self.snapshot(706)
+        self.assertTrue(row['needs_attention']);self.assertEqual(row['state'],'stalled')
+        self.assertEqual(row['progress_at'],105)
+        self.write('FAILURE.private.json',dict(reason='actual terminal failure'))
+        row=self.snapshot(707)
+        self.assertTrue(row['needs_attention']);self.assertTrue(row['terminal_failure'])
+        self.assertEqual(row['state'],'failure_recovery_pending')
 
     def test_progress_read_race_allowed_but_bad_clock_is_problem(self):
         self.write('PROGRESS.private.json', dict(at=111, completed=2, total=3))
@@ -161,7 +170,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertFalse(result['needs_attention'])
         self.assertEqual(result['progress_at'], 105)
         self.assertEqual(result['phase'], 'assembling')
-        self.assertEqual(self.snapshot(706)['state'], 'failure_recovery_pending')
+        self.assertEqual(self.snapshot(706)['state'], 'stalled')
         self.write('STOP.private.json', dict(phase='retained-fault'))
         self.assertEqual(self.snapshot()['state'], 'failure_recovery_pending')
 
@@ -169,7 +178,7 @@ class CheckpointTests(unittest.TestCase):
         self.composition()
         self.write('STATUS.private.json', dict(phase='waiting-for-existing-owned-backup-or-journal-lease',
                                               at_EDT='1970-01-01T00:11:40+00:00'))
-        self.assertEqual(self.snapshot(701)['state'], 'failure_recovery_pending')
+        self.assertEqual(self.snapshot(701)['state'], 'stalled')
 
     def test_composition_independent_readback_is_not_full_baseline_acceptance(self):
         self.composition()

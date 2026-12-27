@@ -17,6 +17,18 @@ def observe(store,registry,row,now,activated_at=None):
     state=store.meta('cutover_source:'+identity,{'pending':{},'sequence':{}});samples={}
     if row['needs_attention']:
         key='success'if row['state']=='success'else ('issue'if row['state']=='stalled'else 'failure')
+        # Older checkpoint observers incorrectly spent the failure event on an
+        # active stall. Preserve that delivered receipt and permit exactly one
+        # distinct real-stop event; never replay its batch or reset the ledger.
+        previous = state['pending'].get('failure', {})
+        if (key == 'issue' and previous.get('progress_at') is not None
+                and previous.get('progress_at') == row.get('progress_at')
+                and previous.get('reason') == 'script has no recent verified progress'):
+            key = 'failure'  # Same previously delivered stall, not another wake.
+        if (key == 'failure' and row.get('terminal_failure') is True
+                and previous.get('reason') in ('script has no recent verified progress',
+                                               'script reached its deadline')):
+            key = 'failed'
         state['pending'][key]=row
     for kind in state['pending']:
         resource=event_resource(kind,identity);key=SOURCE+':completion:'+resource

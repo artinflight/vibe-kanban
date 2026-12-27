@@ -76,6 +76,38 @@ def batches(rows, *, maximum_files, maximum_bytes):
     return result
 
 
+def select_scope(rows, config):
+    """Optionally admit one bounded prefix while reporting the untouched backlog."""
+    policy = config.get('backlog_policy', 'require_complete')
+    if policy not in ('require_complete', 'bounded_prefix'):
+        raise ValueError('unknown backlog admission policy')
+    maximum_files, maximum_bytes = config['maximum_run_files'], config['maximum_run_bytes']
+    if (type(maximum_files) is not int or maximum_files < 1
+            or type(maximum_bytes) is not int or maximum_bytes < 1
+            or any(type(r['bytes']) is not int or r['bytes'] < 0 for r in rows)):
+        raise ValueError('positive run bounds and nonnegative file sizes required')
+    size = sum(r['bytes'] for r in rows)
+    if policy == 'require_complete':
+        if len(rows) > maximum_files or size > maximum_bytes:
+            raise ValueError('current backlog exceeds admitted finite run; explicit review required')
+        selected = rows
+    else:
+        selected, selected_bytes = [], 0
+        for row in sorted(rows, key=lambda r: r['path']):
+            if len(selected) == maximum_files or selected_bytes + row['bytes'] > maximum_bytes:
+                break
+            if row['bytes'] > config['maximum_batch_bytes']:
+                raise ValueError('eligible log exceeds qualified single-batch budget')
+            selected.append(row)
+            selected_bytes += row['bytes']
+        if rows and not selected:
+            raise ValueError('first eligible log exceeds admitted run; explicit review required')
+    selected_bytes = sum(r['bytes'] for r in selected)
+    return selected, dict(backlog_policy=policy, eligible_files=len(rows), eligible_bytes=size,
+                          deferred_files=len(rows)-len(selected), deferred_bytes=size-selected_bytes,
+                          backlog_remaining=len(selected) != len(rows))
+
+
 def execute(config, adapter, *, clock=time.time):
     root = Path(config['state_root'])
     active = root / 'ACTIVE.private.json'
@@ -88,13 +120,12 @@ def execute(config, adapter, *, clock=time.time):
             and excluded.get(r['path']) != r['fingerprint']]
     if len({r['path'] for r in rows}) != len(rows):
         raise ValueError('duplicate inventory path')
-    if len(rows) > config['maximum_run_files'] or sum(r['bytes'] for r in rows) > config['maximum_run_bytes']:
-        raise ValueError('current backlog exceeds admitted finite run; explicit review required')
+    rows, backlog = select_scope(rows, config)
     batcher = getattr(adapter, 'batches', batches)
     selection = batcher(rows, maximum_files=config['maximum_batch_files'], maximum_bytes=config['maximum_batch_bytes'])
     if not selection:
         state = dict(phase='idle', at=clock(), selected_files=0, converted_files=0,
-                     selected_scope_resolved=True, backup_payload_bytes=0)
+                     selected_scope_resolved=True, backup_payload_bytes=0, **backlog)
         save(root / 'LATEST.private.json', state)
         return state
     identifier = uuid.uuid4().hex
@@ -105,7 +136,7 @@ def execute(config, adapter, *, clock=time.time):
     started = clock()
     state = dict(operation=identifier, folder=str(folder), started_at=started,
                  phase='selected', completed_batches=0, converted_files=0,
-                 excluded_files=0, selected_files=len(rows), total_batches=len(selection))
+                 excluded_files=0, selected_files=len(rows), total_batches=len(selection), **backlog)
     save(active, state)
     try:
         adapter.begin(folder, identifier)

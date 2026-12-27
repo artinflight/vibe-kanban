@@ -70,6 +70,7 @@ interface CreateChatBoxProps<TExecutor extends string = string> {
   repoIds?: string[];
   repoId?: string;
   modelSelector?: ReactNode;
+  footerLeftExtra?: ReactNode;
   onPasteFiles?: (files: File[]) => void;
   localAttachments?: LocalAttachmentMetadata[];
   dropzone?: DropzoneProps;
@@ -105,6 +106,7 @@ export function CreateChatBox<TExecutor extends string = string>({
   repoIds,
   repoId,
   modelSelector,
+  footerLeftExtra,
   onPasteFiles,
   localAttachments,
   dropzone,
@@ -185,6 +187,7 @@ export function CreateChatBox<TExecutor extends string = string>({
       }
       footerLeft={
         <>
+          {footerLeftExtra}
           <label
             aria-disabled={isDisabled}
             title={t('tasks:taskFormDialog.attachFile')}

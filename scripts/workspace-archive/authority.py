@@ -18,7 +18,8 @@ class WorkspaceAuthority:
         self.action, self.git, self.files = None, None, None
         self.archive_guard = lambda: None
         self.ownership = Ownership(config['database'], config['sessions_root'], config['native_state'],
-            config['native_roots'], config['worktrees_root'], process_check=host.check_processes)
+            config['native_roots'], config['worktrees_root'], process_check=host.check_processes,
+            worktree_alias=config.get('worktree_alias'))
 
     def bind_dependencies(self, git, files):
         if self.git is not None or self.files is not None:

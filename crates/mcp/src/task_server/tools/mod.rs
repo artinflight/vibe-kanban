@@ -36,6 +36,7 @@ impl ToolError {
     }
 }
 
+mod codex_selection;
 mod context;
 mod issue_assignees;
 mod issue_relationships;
@@ -352,6 +353,29 @@ impl McpServer {
             .await
     }
 
+    fn validate_selection(
+        executor: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), ToolError> {
+        if model
+            .into_iter()
+            .chain(effort)
+            .any(|v| v.is_empty() || v.trim() != v || v.len() > 100)
+        {
+            return Err(ToolError::message("Invalid executor selection"));
+        }
+        if executor == "CODEX"
+            && effort.is_some_and(|v| {
+                v.parse::<executors::executors::codex::ReasoningEffort>()
+                    .is_err()
+            })
+        {
+            return Err(ToolError::message("Unsupported Codex reasoning effort"));
+        }
+        Ok(())
+    }
+
     fn parse_executor_agent(executor: &str) -> Result<BaseCodingAgent, ToolError> {
         let normalized = executor.replace('-', "_").to_ascii_uppercase();
         BaseCodingAgent::from_str(&normalized)
@@ -392,6 +416,17 @@ mod tests {
 
     use super::McpServer;
     use crate::task_server::{McpContext, McpMode, McpRepoContext};
+
+    #[test]
+    fn validate_codex_selection_fields_independently() {
+        for model in [None, Some("gpt-6.3-astra")] {
+            for effort in [None, Some("medium")] {
+                assert!(McpServer::validate_selection("CODEX", model, effort).is_ok());
+            }
+        }
+        assert!(McpServer::validate_selection("CODEX", Some(" "), None).is_err());
+        assert!(McpServer::validate_selection("CODEX", None, Some("invalid")).is_err());
+    }
 
     static RUSTLS_PROVIDER: Once = Once::new();
 

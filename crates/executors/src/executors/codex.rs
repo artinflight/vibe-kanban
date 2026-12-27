@@ -402,6 +402,45 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn codex_profile_inherits_each_missing_selection_on_start_and_resume() {
+        use crate::{
+            executors::{BaseCodingAgent, CodingAgent, StandardCodingAgentExecutor},
+            profile::ExecutorConfigs,
+        };
+        let profiles = ExecutorConfigs::from_defaults();
+        for (model, effort) in [
+            (None, None),
+            (Some("gpt-6.1-sol"), None),
+            (None, Some("low")),
+            (Some("gpt-6.1-sol"), Some("high")),
+        ] {
+            let mut config = ExecutorConfig::new(BaseCodingAgent::Codex);
+            config.model_id = model.map(str::to_owned);
+            config.reasoning_id = effort.map(str::to_owned);
+            let CodingAgent::Codex(mut codex) =
+                profiles.get_coding_agent(&config.profile_id()).unwrap()
+            else {
+                panic!("Codex default missing");
+            };
+            codex.apply_overrides(&config);
+            let start = codex.build_thread_start_params(Path::new("/workspace"));
+            let model = model.unwrap_or("gpt-6.3-astra");
+            let effort = effort.unwrap_or("medium");
+            assert_eq!(start.model.as_deref(), Some(model));
+            assert_eq!(
+                start.config.as_ref().unwrap()["model_reasoning_effort"],
+                effort
+            );
+            let resume = super::resume_params_from("thread".into(), start);
+            assert_eq!(resume.model.as_deref(), Some(model));
+            assert_eq!(
+                resume.config.as_ref().unwrap()["model_reasoning_effort"],
+                effort
+            );
+        }
+    }
+
+    #[test]
     fn routed_overrides_reach_start_and_resume_parameters() {
         use crate::executors::StandardCodingAgentExecutor;
         let mut codex: Codex = serde_json::from_value(serde_json::json!({})).unwrap();

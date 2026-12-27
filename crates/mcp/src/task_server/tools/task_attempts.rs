@@ -35,6 +35,12 @@ struct StartWorkspaceRequest {
     executor: String,
     #[schemars(description = "Optional executor variant, if needed")]
     variant: Option<String>,
+    #[schemars(description = "Optional model override. Omit to inherit the selected model.")]
+    model_id: Option<String>,
+    #[schemars(
+        description = "Optional reasoning effort override. Omit to inherit the selected effort."
+    )]
+    reasoning_id: Option<String>,
     #[schemars(description = "Repository selection for the workspace")]
     repositories: Vec<McpWorkspaceRepoInput>,
     #[schemars(
@@ -110,6 +116,8 @@ impl McpServer {
             prompt,
             executor,
             variant,
+            model_id,
+            reasoning_id,
             repositories,
             issue_id,
         }): Parameters<StartWorkspaceRequest>,
@@ -141,6 +149,14 @@ impl McpServer {
                 );
             }
         };
+
+        if let Err(error) = Self::validate_selection(
+            &base_executor.to_string(),
+            model_id.as_deref(),
+            reasoning_id.as_deref(),
+        ) {
+            return Ok(Self::tool_error(error));
+        }
 
         let variant = variant.and_then(|v| {
             let trimmed = v.trim();
@@ -195,9 +211,9 @@ impl McpServer {
                 routing: None,
                 executor: base_executor,
                 variant,
-                model_id: None,
+                model_id,
                 agent_id: None,
-                reasoning_id: None,
+                reasoning_id,
                 permission_policy: None,
             },
             prompt: workspace_prompt,

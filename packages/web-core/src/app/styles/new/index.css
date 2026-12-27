@@ -542,6 +542,7 @@ html {
   }
   input:not([type='checkbox']):not([type='radio']):not([type='file']),
   textarea,
+  .composer-prediction,
   [contenteditable='true'] {
     font-size: 16px;
     line-height: 1.5;

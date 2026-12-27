@@ -39,7 +39,7 @@ class ReadOnlyAuthority:
     def __init__(self, config, host, provider, guard, required):
         self.host,self.provider,self.guard,self.required=host,provider,guard,required
         self.ownership=Ownership(config['database'],config['sessions_root'],config['native_state'],
-            config['native_roots'],config['worktrees_root'],process_check=lambda *_:None)
+            config['native_roots'],config['worktrees_root'],process_check=lambda *_:None, worktree_alias=config.get('worktree_alias'))
         self.verified=set()
 
     def check(self, workspace, manifest=None):

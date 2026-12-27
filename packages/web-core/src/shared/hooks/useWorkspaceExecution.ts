@@ -35,6 +35,8 @@ export function useWorkspaceExecution(workspaceId?: string) {
     executionProcessesVisible: executionProcesses,
     isAttemptRunningVisible: isAttemptRunning,
     isLoading: streamLoading,
+    isConnected,
+    error: streamError,
   } = useExecutionProcessesContext();
 
   // Get setup script processes that need detailed info
@@ -98,6 +100,7 @@ export function useWorkspaceExecution(workspaceId?: string) {
 
     // Status
     isAttemptRunning,
+    isProcessStreamReady: isConnected && !streamLoading && !streamError,
     isLoading,
     isFetching,
 

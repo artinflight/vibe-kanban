@@ -91,5 +91,44 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse((self.root/'ACTIVE.private.json').exists())
 
 
+    def test_opted_in_prefix_preserves_limits_and_reports_deferred_backlog(self):
+        self.cfg.update(backlog_policy='bounded_prefix', maximum_run_files=2, maximum_run_bytes=15)
+        adapter = Fake([row('b'), row('a'), row('c', reason='pending_capture')])
+        value = subject.execute(self.cfg, adapter)
+        selected = subject.read(Path(value['folder'])/'SELECTION.private.json')
+        self.assertEqual([r['path'] for b in selected for r in b['rows']], ['a'])
+        self.assertEqual((value['eligible_files'], value['deferred_files'], value['deferred_bytes']), (2, 1, 10))
+        self.assertTrue(value['selected_scope_resolved'])
+        self.assertTrue(value['backlog_remaining'])
+        self.assertEqual(self.cfg['maximum_run_bytes'], 15)
+        self.assertEqual(subject.read(self.root/'NONBENEFICIAL.private.json'), {})
+        adapter.rows = [row('b')]
+        second = subject.execute(self.cfg, adapter)
+        self.assertFalse(second['backlog_remaining'])
+        self.assertEqual(adapter.calls, 2)
+
+    def test_prefix_is_deterministic_and_obeys_file_limit(self):
+        self.cfg.update(backlog_policy='bounded_prefix', maximum_run_files=1)
+        a, report = subject.select_scope([row('z'), row('a')], self.cfg)
+        b, other = subject.select_scope([row('a'), row('z')], self.cfg)
+        self.assertEqual(a, b)
+        self.assertEqual(report, other)
+        self.assertEqual([r['path'] for r in a], ['a'])
+
+    def test_prefix_never_admits_an_oversize_file_or_false_idle(self):
+        self.cfg['backlog_policy'] = 'bounded_prefix'
+        for size in [26, 1001]:
+            adapter = Fake([dict(row('a'), bytes=size)])
+            with self.assertRaises(ValueError):subject.execute(self.cfg, adapter)
+            self.assertEqual(adapter.begins, 0)
+            self.assertFalse((self.root/'LATEST.private.json').exists())
+
+    def test_unknown_policy_refuses_before_opening_adapter(self):
+        self.cfg['backlog_policy'] = 'unlimited'
+        adapter = Fake([row('a')])
+        with self.assertRaises(ValueError):subject.execute(self.cfg, adapter)
+        self.assertEqual(adapter.begins, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

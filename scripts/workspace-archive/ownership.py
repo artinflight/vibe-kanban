@@ -53,7 +53,8 @@ def generated_config(path, repositories):
 
 
 class Ownership:
-    def __init__(self, database, sessions_root, native_state, native_roots, worktrees_root, *, process_check=process_use.check):
+    def __init__(self, database, sessions_root, native_state, native_roots, worktrees_root, *, process_check=process_use.check, worktree_alias=None):
+        self.worktree_alias = worktree_alias
         self.process_check = process_check
         self.database, self.sessions = canonical(database), canonical(sessions_root)
         self.native_state = canonical(native_state)
@@ -63,6 +64,22 @@ class Ownership:
             raise Conflict('Current native history roots must be explicitly bound')
         self.identities = {str(p): (p.stat().st_dev, p.stat().st_ino) for p in
                            (self.database, self.sessions, self.native_state, self.worktrees, *self.native_roots)}
+
+    def container_path(self, raw):
+        # Only a release-pinned compatibility link to the canonical worktree pool.
+        # Never resolve an arbitrary workspace leaf or a symlink below that pool.
+        path = Path(raw)
+        ref = self.worktree_alias
+        if ref is None or not path.is_relative_to(ref['path']):
+            return canonical(path)
+        alias = Path(ref['path'])
+        st = alias.lstat()
+        if (alias.parent.resolve(strict=True) != alias.parent or not alias.is_symlink()
+                or st.st_uid not in (0, os.getuid())
+                or (st.st_dev, st.st_ino, st.st_ctime_ns) != (ref['dev'], ref['ino'], ref['ctime_ns'])
+                or alias.readlink() != self.worktrees or ref['target'] != str(self.worktrees)):
+            raise Conflict('Qualified worktree pool alias changed')
+        return canonical(self.worktrees / path.relative_to(alias))
 
     def check_bindings(self):
         for name, expected in self.identities.items():
@@ -99,13 +116,13 @@ class Ownership:
                               WHERE s.workspace_id=? ORDER BY e.id''', (identity(workspace),))]
         if any(e['status'] not in ('completed', 'failed', 'killed') or e['completed_at'] is None for e in executions):
             raise Conflict('Every execution must have a terminal, closed durable owner')
-        container = canonical(data['container_ref']) if data['container_ref'] else None
+        container = self.container_path(data['container_ref']) if data['container_ref'] else None
         if container is not None:
             if not within(container, self.worktrees) or container == self.worktrees:
                 raise Conflict('Workspace container lies outside the qualified worktree root')
             for wid, other in rows.items():
                 if wid != workspace and other['worktree']:
-                    path = canonical(other['worktree'])
+                    path = self.container_path(other['worktree'])
                     if within(container, path) or within(path, container):
                         raise Conflict('Workspace container overlaps another workspace owner')
         if repos and container is None:
@@ -137,7 +154,7 @@ class Ownership:
                 raise Conflict('Native conversation history is unresolved or missing')
             roots.append(str(path))
         workspace = binding['workspace']
-        container = canonical(workspace['container_ref']) if workspace['container_ref'] else None
+        container = self.container_path(workspace['container_ref']) if workspace['container_ref'] else None
         if container is not None and (os.path.lexists(container) or str(container) in declared):
             roots.append(str(container))
         elif container is not None and not workspace['worktree_deleted']:
@@ -149,7 +166,8 @@ class Ownership:
     def plan(self, workspace):
         binding = self.binding(workspace, archive=True)
         roots = self.roots(binding)
-        container = binding['workspace']['container_ref']
+        raw_container = binding['workspace']['container_ref']
+        container = self.container_path(raw_container) if raw_container else None
         if container and Path(container).exists():
             allowed = {r['name'] for r in binding['repositories']} | {'.vibe-attachments'}
             # Custom outer-container files are untracked work, even if every
@@ -186,7 +204,7 @@ class Ownership:
                 raise Conflict('Shared branch or repository changed; preserve newer work')
             if spec.get('admin'):
                 if (Path(spec['admin']).parent != Path(spec['common']) / 'worktrees'
-                        or spec['worktree'] != str(Path(current['workspace']['container_ref']) / repo['name'])):
+                        or spec['worktree'] != str(self.container_path(current['workspace']['container_ref']) / repo['name'])):
                     raise Conflict('Private Git administrative ownership differs')
                 roots.append(spec['admin'])
         if sorted(roots) != plan['roots']:

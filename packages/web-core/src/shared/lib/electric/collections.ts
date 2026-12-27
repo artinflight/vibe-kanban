@@ -2,7 +2,13 @@ import { electricCollectionOptions } from '@tanstack/electric-db-collection';
 import { createCollection } from '@tanstack/react-db';
 
 import { getAuthRuntime } from '@/shared/lib/auth/runtime';
-import { getRemoteApiUrl, makeRequest } from '@/shared/lib/remoteApi';
+import {
+  getRemoteApiUrl,
+  hasRemoteApiUrl,
+  makeRequest,
+  prepareLocalIssueWrites,
+  readLocalIssueHierarchy,
+} from '@/shared/lib/remoteApi';
 import type { MutationDefinition, ShapeDefinition } from 'shared/remote-types';
 import type { CollectionConfig, SyncError } from '@/shared/lib/electric/types';
 
@@ -470,7 +476,11 @@ function createFallbackSync(args: {
           }
 
           const payload = (await response.json()) as unknown;
-          const rows = extractFallbackRows(payload, args.shape.table);
+          const raw = extractFallbackRows(payload, args.shape.table);
+          const rows =
+            args.shape.table === 'issues' && !hasRemoteApiUrl()
+              ? readLocalIssueHierarchy(raw)
+              : raw;
           fallbackSnapshotCache.set(args.sourceKey, rows);
 
           if (!isCleanedUp) {
@@ -621,15 +631,20 @@ function maybeRefreshFallbackAfterMutation(sourceKey: string): void {
 
 function buildMutationHandlers(
   mutation: MutationDefinition<unknown, unknown, unknown>,
-  sourceKey: string
+  sourceKey: string,
+  localIssueProjectId?: string
 ) {
   return {
     onInsert: async ({
       transaction,
     }: MutationFnParams): Promise<{ txid: number[] } | void> => {
+      const writes = await prepareLocalIssueWrites(
+        localIssueProjectId,
+        transaction.mutations.map((item) => item.modified as ElectricRow),
+        true
+      );
       const txids = await Promise.all(
-        transaction.mutations.map(async (mutationItem) => {
-          const data = mutationItem.modified as Record<string, unknown>;
+        writes.map(async (data) => {
           const response = await makeRequest(mutation.url, {
             method: 'POST',
             body: JSON.stringify(data),
@@ -674,9 +689,13 @@ function buildMutationHandlers(
           };
         });
 
+        const writes = await prepareLocalIssueWrites(
+          localIssueProjectId,
+          updates
+        );
         const response = await makeRequest(`${mutation.url}/bulk`, {
           method: 'POST',
-          body: JSON.stringify({ updates }),
+          body: JSON.stringify({ updates: writes }),
         });
 
         if (!response.ok) {
@@ -695,11 +714,22 @@ function buildMutationHandlers(
           throw new Error(`Failed to update ${mutation.name}: missing key`);
         }
 
+        let changes = mutationItem.changes;
+        if (localIssueProjectId && !hasRemoteApiUrl()) {
+          const [write] = await prepareLocalIssueWrites(localIssueProjectId, [
+            {
+              ...(changes as ElectricRow),
+              id: mutationItem.key,
+            },
+          ]);
+          const { id: _id, ...prepared } = write;
+          changes = prepared;
+        }
         const response = await makeRequest(
           `${mutation.url}/${mutationItem.key}`,
           {
             method: 'PATCH',
-            body: JSON.stringify(mutationItem.changes),
+            body: JSON.stringify(changes),
           }
         );
 
@@ -786,7 +816,11 @@ export function createShapeCollection<TRow extends ElectricRow>(
   });
 
   const mutationHandlers = mutation
-    ? buildMutationHandlers(mutation, sourceKey)
+    ? buildMutationHandlers(
+        mutation,
+        sourceKey,
+        shape.table === 'issues' ? params.project_id : undefined
+      )
     : {};
 
   const electricOptions = electricCollectionOptions({

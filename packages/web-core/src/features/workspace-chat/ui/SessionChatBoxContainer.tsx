@@ -13,6 +13,7 @@ import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
 import { SessionReplyEditor } from './SessionReplyEditor';
@@ -23,7 +24,11 @@ import { useExecutionProcesses } from '@/shared/hooks/useExecutionProcesses';
 import { useReviewOptional } from '@/shared/hooks/useReview';
 import { useActions } from '@/shared/hooks/useActions';
 import { useTodos } from '../model/hooks/useTodos';
-import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
+import {
+  currentDraftConfig,
+  getLatestConfigFromProcesses,
+  latestExecutorSelection,
+} from '@/shared/lib/executor';
 import { useExecutorConfig } from '@/shared/hooks/useExecutorConfig';
 import { useSessionMessageEditor } from '../model/hooks/useSessionMessageEditor';
 import { useSessionQueueInteraction } from '../model/hooks/useSessionQueueInteraction';
@@ -50,6 +55,7 @@ import {
   useWorkspacePanelState,
   RIGHT_MAIN_PANEL_MODES,
 } from '@/shared/stores/useUiPreferencesStore';
+import { useComposerPredictionPreference } from '@/shared/hooks/useUiPreferencesScratch';
 import { useInspectModeStore } from '../model/store/useInspectModeStore';
 import { Actions } from '@/shared/actions';
 import {
@@ -68,7 +74,8 @@ import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { sessionsApi } from '@/shared/lib/api';
 import { RenameSessionDialog } from '@vibe/ui/components/RenameSessionDialog';
 import type { TurnNavigationItem } from '@vibe/ui/components/TurnNavigationPopup';
-import { SavedChatMessagesPicker } from './SavedChatMessagesPicker';
+import { SavedChatMessagesPicker } from '@/shared/components/SavedChatMessagesPicker';
+import { useNativeComposerPrediction } from '../model/hooks/useNativeComposerPrediction';
 import { deriveSubagentActivity } from '../model/subagentActivity';
 import {
   deriveSubagentActivityFromJobs,
@@ -260,8 +267,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   }, [entries]);
 
   // Execution state
-  const { isAttemptRunning, stopExecution, isStopping, processes } =
-    useWorkspaceExecution(workspaceId);
+  const {
+    isAttemptRunning,
+    stopExecution,
+    isStopping,
+    processes,
+    isProcessStreamReady,
+    isLoading: isExecutionLoading,
+  } = useWorkspaceExecution(workspaceId);
 
   // Approvals state
   const { getPendingForProcess, pendingApprovals, isConnected } =
@@ -329,11 +342,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     return isNewSessionMode ? workspaceId : sessionId;
   }, [pendingApproval?.approvalId, isNewSessionMode, workspaceId, sessionId]);
 
-  const executorConfigPersistenceKey = useMemo(
-    () => (isNewSessionMode ? workspaceId : sessionId),
-    [isNewSessionMode, sessionId, workspaceId]
-  );
-
+  // Native spawn consumes the existing session's scratch. Deleting it
+  // again can fail or remove a newer edit. Queue and restore keep it
+  // until delivery. New-chat, approval and remote drafts are separate.
+  const clientOwnsDraft =
+    useAppRuntime() === 'remote' || isNewSessionMode || scratchId !== sessionId;
   // Get repos for file search
   const { repos } = useWorkspaceRepo(workspaceId);
   const repoIds = repos.map((r) => r.id);
@@ -420,26 +433,20 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   const { executionProcesses: lastSessionProcesses } =
     useExecutionProcesses(lastSessionId);
 
-  // Compute latestConfig: current processes > last session processes > session metadata
-  const latestConfig = useMemo(() => {
-    // Current session's processes take priority (full ExecutorConfig)
-    const fromProcesses = getLatestConfigFromProcesses(processes);
-    if (fromProcesses) return fromProcesses;
-
-    // Try full config from last session's processes
-    const fromLastSession = getLatestConfigFromProcesses(lastSessionProcesses);
-    if (fromLastSession) return fromLastSession;
-
-    // Fallback: just executor from session metadata
-    const lastSessionExecutor = sessions?.[0]?.executor;
-    if (lastSessionExecutor) {
-      return {
-        executor: lastSessionExecutor as BaseCodingAgent,
-      };
-    }
-
-    return null;
-  }, [processes, lastSessionProcesses, sessions]);
+  const latest = sessionId
+    ? latestExecutorSelection(processes, sessionId)
+    : null;
+  const fallbackExecutor = isNewSessionMode
+    ? sessions?.[0]?.executor
+    : session?.executor;
+  const latestConfig =
+    latest?.config ??
+    (isNewSessionMode
+      ? getLatestConfigFromProcesses(lastSessionProcesses)
+      : null) ??
+    (fallbackExecutor
+      ? { executor: fallbackExecutor as BaseCodingAgent }
+      : null);
 
   const needsExecutorSelection =
     isNewSessionMode || (!session?.executor && !latestConfig?.executor);
@@ -449,6 +456,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     localMessage,
     setLocalMessage,
     scratchData,
+    scratchUpdatedAt,
+    isScratchReady,
     isScratchLoading,
     hasInitialValue,
     saveToScratch,
@@ -518,13 +527,21 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     lastUsedConfig: latestConfig,
     isNewSession: isNewSessionMode,
     preferPresetOverrides: isNewSessionMode,
-    sessionConfig: isNewSessionMode
-      ? undefined
-      : getLatestConfigFromProcesses(processes),
-    scratchConfig: scratchData?.executor_config ?? undefined,
+    sessionConfig: latest?.config,
+    scratchConfig: currentDraftConfig(
+      scratchData?.executor_config,
+      scratchUpdatedAt,
+      latest
+    ),
     configExecutorProfile: config?.executor_profile,
-    persistenceKey: executorConfigPersistenceKey,
-    onPersist: (cfg) => void saveToScratch(localMessageRef.current, cfg),
+    // Existing chats persist to the shared draft. A browser-only choice
+    // from a previous turn must never outrank a more recent execution.
+    persistenceKey: isNewSessionMode ? workspaceId : undefined,
+    selectionScope: latest?.process.id ?? sessionId ?? workspaceId,
+    onPersist: (cfg) => {
+      cancelDebouncedSave();
+      void saveToScratch(localMessageRef.current, cfg);
+    },
   });
 
   const supportsContextUsage =
@@ -541,6 +558,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
   // Queue interaction
   const {
     revival,
+    isQueueConfirmedEmpty,
     isQueued,
     queueDetail,
     queuedMessage,
@@ -594,16 +612,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
           cancelDebouncedSave();
           setLocalMessage('');
           clearUploadedAttachments();
-          await clearDraft();
-          if (isNewSessionMode) {
-            if (!isSlashCommand) {
-              reviewContext?.clearComments();
-            }
-          } else {
-            if (!isSlashCommand) {
-              reviewContext?.clearComments();
-            }
-          }
+          if (clientOwnsDraft) await clearDraft();
+          if (!isSlashCommand) reviewContext?.clearComments();
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
               onScrollToBottom('auto');
@@ -622,7 +632,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       setLocalMessage,
       clearUploadedAttachments,
       clearUploadError,
-      isNewSessionMode,
+      clientOwnsDraft,
       clearDraft,
       reviewContext,
     ]
@@ -1014,11 +1024,13 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     ? new Date() > new Date(pendingApproval.timeoutAt)
     : false;
 
+  const loadingSelection =
+    !!sessionId && (isExecutionLoading || isScratchLoading);
   const status = computeExecutionStatus({
     isInFeedbackMode,
     isInEditMode,
     isStopping,
-    isQueueLoading,
+    isQueueLoading: isQueueLoading || loadingSelection,
     isSendingFollowUp: isSending || isSubmitting,
     isQueued,
     isAttemptRunning: isAttemptRunningReconciled,
@@ -1038,6 +1050,61 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     localMessage,
   ]);
 
+  const predictions = useComposerPredictionPreference();
+  const predictionSource =
+    predictions.ready &&
+    predictions.enabled &&
+    window.location.origin === 'https://vibe.local' &&
+    sessionId
+      ? processes.findLast(
+          (p) =>
+            p.session_id === sessionId &&
+            !p.dropped &&
+            p.run_reason === 'codingagent'
+        )
+      : undefined;
+  const action = predictionSource?.executor_action.typ;
+  const nativeExecution =
+    (action?.type === 'CodingAgentInitialRequest' ||
+      action?.type === 'CodingAgentFollowUpRequest') &&
+    !('capacity' in action && action.capacity) &&
+    action.executor_config.executor === 'CODEX'
+      ? predictionSource?.id
+      : undefined;
+  // Keep the first blocking reason. Never include draft or message content.
+  const blocked =
+    !nativeExecution || predictionSource?.status === 'running'
+      ? 'running'
+      : subagentActivity.shouldConfirmBeforeSend
+        ? 'subagent'
+        : pendingApproval
+          ? 'approval'
+          : !isQueueConfirmedEmpty
+            ? 'queue'
+            : status !== 'idle' || isAttemptRunning
+              ? 'busy'
+              : !isProcessStreamReady
+                ? 'stream'
+                : !isScratchReady
+                  ? 'loading'
+                  : scratchData?.message || editorValue
+                    ? 'draft'
+                    : hasReviewComments
+                      ? 'review'
+                      : areAttachmentInputsDisabled || localAttachments.length
+                        ? 'attachment'
+                        : pendingComponentMarkdown
+                          ? 'component'
+                          : displayedSendError
+                            ? 'send_error'
+                            : undefined;
+  const prediction = useNativeComposerPrediction(
+    sessionId,
+    nativeExecution,
+    blocked,
+    isRealMobile
+  );
+
   const renderEditor = useCallback(
     ({
       focusKey,
@@ -1054,6 +1121,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       <SessionReplyEditor
         key={focusKey}
         placeholder={placeholder}
+        prediction={prediction}
         value={value}
         onChange={onChange}
         onCmdEnter={onCmdEnter}
@@ -1068,23 +1136,30 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         sendShortcut={config?.send_message_shortcut}
       />
     ),
-    [config?.send_message_shortcut, draftPreviewTarget, isRealMobile, sessionId]
+    [
+      config?.send_message_shortcut,
+      draftPreviewTarget,
+      isRealMobile,
+      sessionId,
+      prediction,
+    ]
   );
 
-  const modelSelectorNode = effectiveExecutor ? (
-    <ModelSelectorContainer
-      agent={effectiveExecutor}
-      workspaceId={workspaceId}
-      sessionId={sessionId}
-      onAdvancedSettings={handleCustomise}
-      presets={variantOptions}
-      selectedPreset={selectedVariant}
-      onPresetSelect={setSelectedVariant}
-      onOverrideChange={setExecutorOverrides}
-      executorConfig={executorConfig}
-      presetOptions={presetOptions}
-    />
-  ) : undefined;
+  const modelSelectorNode =
+    effectiveExecutor && !loadingSelection ? (
+      <ModelSelectorContainer
+        agent={effectiveExecutor}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        onAdvancedSettings={handleCustomise}
+        presets={variantOptions}
+        selectedPreset={selectedVariant}
+        onPresetSelect={setSelectedVariant}
+        onOverrideChange={setExecutorOverrides}
+        executorConfig={executorConfig}
+        presetOptions={presetOptions}
+      />
+    ) : undefined;
 
   // In placeholder mode, render a disabled version to maintain visual structure
   if (mode === 'placeholder') {

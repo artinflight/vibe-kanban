@@ -199,11 +199,20 @@ def main():
     module.__file__=str(source);exec(compile(raw,str(source),'exec'),module.__dict__)
     module.snapshots=snapshot
     original_observe=module.observe
+    checkpoint_observe=original_observe
+    if config.get('checkpoint_event_source'):
+        ref=config['checkpoint_event_source'];event_path=Path(ref['path'])
+        event_raw=event_path.read_bytes()
+        if hashlib.sha256(event_raw).hexdigest()!=ref['sha256']:
+            raise ValueError('checkpoint event source changed')
+        events=importlib.util.module_from_spec(importlib.util.spec_from_loader('checkpoint_events',loader=None))
+        exec(compile(event_raw,str(event_path),'exec'),events.__dict__)
+        checkpoint_observe=events.observe
     def observe_all(store,registry,row,now,activated_at):
         result=observe_with_initial(config,original_observe,store,registry,row,now,activated_at)
         if config.get('checkpoint_jobs'):
             import checkpoint_watch
-            result['checkpoints']=[original_observe(store,registry,
+            result['checkpoints']=[checkpoint_observe(store,registry,
                 checkpoint_watch.snapshot(job,now),now,activated_at)
                 for job in config['checkpoint_jobs']]
         return result

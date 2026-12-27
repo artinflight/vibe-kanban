@@ -136,5 +136,32 @@ class DriverPinsTests(unittest.TestCase):
             driver.configuration(self.config)
 
 
+class DriverScopeTests(unittest.TestCase):
+    selected = '11111111-1111-4111-8111-abcdefabcdef'
+    other = '22222222-2222-4222-8222-abcdefabcdef'
+
+    def test_canary_scope_preserves_recovery_and_existing_unscoped_contract(self):
+        value = dict(archive_workspace_ids=[self.selected])
+        driver.check_archive_scope(value, self.selected, 'archive')
+        driver.check_archive_scope(value, self.other, 'ensure')
+        driver.check_archive_scope({}, self.other, 'archive')
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            driver.check_archive_scope(value, self.other, 'archive')
+
+    def test_noncanonical_empty_or_ambiguous_canary_scope_fails_closed(self):
+        for invalid in (None, [], self.selected, [self.selected, self.selected],
+                        [self.selected.upper()], [42], ['invalid']):
+            with self.subTest(scope=invalid), self.assertRaises(ValueError):
+                driver.check_archive_scope(dict(archive_workspace_ids=invalid), self.selected, 'archive')
+
+    def test_out_of_scope_archive_cannot_construct_custody_or_recovery_owners(self):
+        # No custody_root/database/provider config: exclusion must happen before
+        # touching those owners or creating any local lock or B payload.
+        value = dict(archive_workspace_ids=[self.selected])
+        with patch.object(driver, 'configuration', return_value=(value, {})):
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                driver.run(None, self.other, 'archive')
+
+
 if __name__ == '__main__':
     unittest.main()

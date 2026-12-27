@@ -54,7 +54,9 @@ import {
 } from '@/shared/stores/useUiPreferencesStore';
 
 import { workspacesApi, relayApi, repoApi } from '@/shared/lib/api';
-import { bulkUpdateIssues } from '@/shared/lib/remoteApi';
+import { bulkUpdateIssues, hasRemoteApiUrl } from '@/shared/lib/remoteApi';
+import { refreshShapeCollection } from '@/shared/lib/electric/collections';
+import { ISSUE_MUTATION, PROJECT_ISSUES_SHAPE } from 'shared/remote-types';
 import { workspaceRecordKeys } from '@/shared/hooks/useWorkspaceRecord';
 import { workspaceRepoKeys } from '@/shared/hooks/useWorkspaceRepo';
 import { repoBranchKeys } from '@/shared/hooks/useRepoBranches';
@@ -1500,7 +1502,7 @@ export const Actions = {
       ctx.layoutMode === 'kanban' &&
       ctx.hasSelectedKanbanIssue &&
       ctx.hasSelectedKanbanIssueParent,
-    execute: async (_ctx, _projectId, issueIds) => {
+    execute: async (_ctx, projectId, issueIds) => {
       await bulkUpdateIssues(
         issueIds.map((issueId) => ({
           id: issueId,
@@ -1508,8 +1510,16 @@ export const Actions = {
             parent_issue_id: null,
             parent_issue_sort_order: null,
           },
-        }))
+        })),
+        projectId
       );
+      if (!hasRemoteApiUrl()) {
+        refreshShapeCollection(
+          PROJECT_ISSUES_SHAPE,
+          { project_id: projectId },
+          ISSUE_MUTATION
+        );
+      }
     },
   } satisfies IssueActionDefinition,
 

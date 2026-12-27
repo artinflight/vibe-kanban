@@ -37,6 +37,7 @@ import {
   useSavedChatMessages,
   useShowLeftColumnLinks,
 } from '@/shared/stores/useUiPreferencesStore';
+import { useComposerPredictionPreference } from '@/shared/hooks/useUiPreferencesScratch';
 import { cn, playSound } from '@/shared/lib/utils';
 import {
   browserNotificationPermission,
@@ -72,6 +73,7 @@ export function GeneralSettingsSection() {
   const [mobileFontScale, setMobileFontScale] = useMobileFontScale();
   const [showLeftColumnLinks, setShowLeftColumnLinks] =
     useShowLeftColumnLinks();
+  const predictions = useComposerPredictionPreference();
   const [savedChatMessages, setSavedChatMessages] = useSavedChatMessages();
   const languageOptions = getLanguageOptions(
     t('language.browserDefault', {
@@ -895,6 +897,25 @@ export function GeneralSettingsSection() {
         title={t('settings.general.messageInput.title')}
         description={t('settings.general.messageInput.description')}
       >
+        {window.location.origin === 'https://vibe.local' && (
+          <SettingsCheckbox
+            id="composer-predictions"
+            label={t('settings.general.messageInput.predictions.label', {
+              defaultValue: 'Composer predictions',
+            })}
+            description={
+              predictions.failed
+                ? 'The preference could not be saved. Please try again.'
+                : t('settings.general.messageInput.predictions.helper', {
+                    defaultValue:
+                      'Prepare a follow-up when a Codex turn ends, even with the chat closed. Keep it on this server across devices until the conversation advances. Each suggestion may consume plan usage or credits. Press Tab on desktop or Space on mobile to edit it before sending.',
+                  })
+            }
+            checked={predictions.enabled}
+            disabled={!predictions.ready}
+            onChange={predictions.setEnabled}
+          />
+        )}
         <SettingsField
           label={t('settings.general.messageInput.shortcut.label')}
           description={t('settings.general.messageInput.shortcut.helper')}

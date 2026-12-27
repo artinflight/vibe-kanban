@@ -57,4 +57,29 @@ class EventTests(unittest.TestCase):
                 self.assertNotIn('checkpoint',sample['event']['values'])
                 self.assertEqual(sample['event']['values']['attempt'],'accelerated2')
 
+            # Reconcile a legacy live-stall failure without replaying its
+            # delivered/uncertain batch; a real later stop has one new identity.
+            legacy=dict(operation='c'*32,attempt='legacy-live-stall',
+                state='failure_recovery_pending',needs_attention=True,
+                reason='script has no recent verified progress',progress_at=now)
+            dedup_alerts.observe(store,registry,legacy,now+2)
+            with store.db:
+                store.db.execute("INSERT INTO batches(id,status,created) VALUES ('legacy-stall','unknown',?)",(now+2,))
+                store.db.execute("UPDATE incidents SET batch='legacy-stall' WHERE batch IS NULL")
+            same=dedup_alerts.observe(store,registry,dict(legacy,state='stalled'),now+3)
+            self.assertEqual(same['fresh_pending_observations'],0)
+            self.assertEqual(same['pending_event_kinds'],['failure'])
+            actual=dict(legacy,reason='script failure receipt requires review',terminal_failure=True)
+            stopped=dedup_alerts.observe(store,registry,actual,now+3)
+            self.assertEqual(stopped['fresh_pending_observations'],1)
+            self.assertEqual(set(stopped['pending_event_kinds']),{'failure','failed'})
+            self.assertEqual(store.db.execute("SELECT status FROM batches WHERE id='legacy-stall'").fetchone()[0],'unknown')
+            self.assertLessEqual(len(dedup_alerts.event_resource('failed','c'*80)),48)
+            with store.db:
+                store.db.execute("INSERT INTO batches(id,status,created) VALUES ('actual-stop','completed',?)",(now+3,))
+                store.db.execute("UPDATE incidents SET batch='actual-stop' WHERE batch IS NULL")
+            repeat=dedup_alerts.observe(store,registry,actual,now+4)
+            self.assertEqual(repeat['fresh_pending_observations'],0)
+            self.assertEqual(store.db.execute('SELECT count(*) FROM batches').fetchone()[0],3)
+
 if __name__=='__main__':unittest.main()

@@ -1,3 +1,7 @@
+# Unified candidate preparation
+
+Prepare the combined release from current operator staging while keeping production running. Scope and exclusions are in RELEASE_CANDIDATE_20261227.md. No backend restart or cutover is authorized.
+
 # Workspace reply layout
 
 Branch `vk/c4f1-vk-adjust-layout` keeps the workspace composer centered below

@@ -11,6 +11,7 @@ interface UseSessionQueueInteractionOptions {
 interface UseSessionQueueInteractionResult {
   /** Whether a message is currently queued */
   isQueued: boolean;
+  isQueueConfirmedEmpty: boolean;
   revival: RevivalStatus | null;
   queueDetail?: string;
   /** The queued message content, if any */
@@ -47,18 +48,22 @@ export function useSessionQueueInteraction({
   const queryClient = useQueryClient();
 
   // Query for queue status
-  const { data: queueStatus = { status: 'empty' as const }, refetch } =
-    useQuery<QueueStatus>({
-      queryKey: [QUEUE_STATUS_KEY, sessionId],
-      queryFn: () => queueApi.getStatus(sessionId!),
-      enabled: !!sessionId,
-      refetchInterval: (query) =>
-        query.state.data?.status === 'queued' ||
-        query.state.data?.status === 'restoring'
-          ? QUEUED_STATUS_REFRESH_MS
-          : false,
-      refetchOnWindowFocus: true,
-    });
+  const {
+    data: queueStatus = { status: 'empty' as const },
+    refetch,
+    isSuccess,
+    isFetching,
+  } = useQuery<QueueStatus>({
+    queryKey: [QUEUE_STATUS_KEY, sessionId],
+    queryFn: () => queueApi.getStatus(sessionId!),
+    enabled: !!sessionId,
+    refetchInterval: (query) =>
+      query.state.data?.status === 'queued' ||
+      query.state.data?.status === 'restoring'
+        ? QUEUED_STATUS_REFRESH_MS
+        : false,
+    refetchOnWindowFocus: true,
+  });
 
   const isQueued = queueStatus.status === 'queued';
   const queuedMessageData = isQueued
@@ -125,6 +130,8 @@ export function useSessionQueueInteraction({
       typeof queuedMessageData.detail === 'string'
         ? queuedMessageData.detail
         : undefined,
+    isQueueConfirmedEmpty:
+      isSuccess && !isFetching && queueStatus.status === 'empty',
     queuedMessage,
     queuedConfig,
     queuedCount,

@@ -118,9 +118,9 @@ export function ModelSelectorContainer({
   }, [streamError]);
 
   const baseConfig = streamConfig;
-  const config = normalizeCodexModelSelector(
-    agent,
-    appendPresetModel(baseConfig, presetOptions?.model_id)
+  const config = appendPresetModel(
+    normalizeCodexModelSelector(agent, baseConfig),
+    presetOptions?.model_id
   );
 
   const availableProviderIds = useMemo(
@@ -198,7 +198,8 @@ export function ModelSelectorContainer({
   const recentReasoningByModel = getRecentReasoningByModel(profiles, agent);
 
   const presetReasoningId =
-    resolvedPresetModelId && selectedModelId === resolvedPresetModelId
+    agent === 'CODEX' ||
+    (resolvedPresetModelId && selectedModelId === resolvedPresetModelId)
       ? (presetOptions?.reasoning_id ?? null)
       : null;
 

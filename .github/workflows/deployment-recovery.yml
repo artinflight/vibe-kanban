@@ -4,6 +4,7 @@ on:
     branches: [staging, main]
     paths:
       - "scripts/deployment/**"
+      - "crates/executors/default_profiles.json"
       - "scripts/antigravity/**"
       - "scripts/dot-connector/**"
       - ".github/workflows/deployment-recovery.yml"
@@ -34,7 +35,9 @@ jobs:
                   'test_restart_queue_boundary.py', 'test_vk_reconcile_orphaned_subagents.py',
                   'test_incident_cu_fence.py', 'test_source_custody.py', 'test_native_stream_backup.py',
                   'test_activation_recovery.py', 'test_frontend_pair.py',
-                  'test_frontend_preservation.py'):
+                  'test_frontend_preservation.py', 'test_codex_context.py',
+                  'test_vk_output.py', 'test_codex_context_metrics.py',
+                  'test_codex_context_wake.py', 'test_composer_sample.py'):
                   suite.addTests(loader.loadTestsFromName(path.stem))
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           raise SystemExit(not result.wasSuccessful())

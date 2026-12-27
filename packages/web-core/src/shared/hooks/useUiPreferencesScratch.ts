@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useScratch } from '@/shared/hooks/useScratch';
 import { useDebouncedCallback } from '@/shared/hooks/useDebouncedCallback';
 import {
@@ -312,7 +312,7 @@ function scratchDataToStore(data: UiPreferencesScratchData): {
  */
 export function useUiPreferencesScratch() {
   const runtime = useAppRuntime();
-  const { scratch, updateScratch, isLoading, isConnected } = useScratch(
+  const { scratch, updateScratch, isLoading, isConnected, error } = useScratch(
     ScratchType.UI_PREFERENCES,
     UI_PREFERENCES_ID
   );
@@ -573,11 +573,14 @@ export function useUiPreferencesScratch() {
 
   // Initialize store from server data when first loaded
   useEffect(() => {
-    if (hasInitializedRef.current || isLoading || !isConnected) {
+    if (hasInitializedRef.current || isLoading || !isConnected || error) {
       return;
     }
 
-    if (scratchData) {
+    if (!scratchData) {
+      // A new profile has no row until the first preference change.
+      hasInitializedRef.current = true;
+    } else {
       hasInitializedRef.current = true;
       isApplyingServerDataRef.current = true;
       lastSavedPayloadRef.current = JSON.stringify(scratchData);
@@ -643,6 +646,7 @@ export function useUiPreferencesScratch() {
   }, [
     isLoading,
     isConnected,
+    error,
     loadLocalSavedChatMessages,
     loadDurableUiPreferences,
     runtime,
@@ -677,4 +681,65 @@ export function useUiPreferencesScratch() {
     scratchData,
     storeState,
   };
+}
+
+// Global opt-in is deliberately isolated from panel layout snapshots. An
+// older tab saving its own expanded map must never erase this preference.
+const COMPOSER_ID = '00000000-0000-0000-0000-0000000000c9';
+const COMPOSER_KEY = 'native-composer-predictions';
+
+export function useComposerPredictionPreference() {
+  const { scratch, updateScratch, isConnected, isLoading, error } = useScratch(
+    ScratchType.UI_PREFERENCES,
+    COMPOSER_ID,
+    {
+      enabled: window.location.origin === 'https://vibe.local',
+    }
+  );
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ready = isConnected && !isLoading && !error && !saving;
+  const enabled =
+    scratch?.id === COMPOSER_ID &&
+    scratch.payload.type === 'UI_PREFERENCES' &&
+    scratch.payload.data.expanded?.[COMPOSER_KEY] === true;
+
+  const setEnabled = async (value: boolean) => {
+    if (!ready) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await updateScratch({
+        payload: {
+          type: 'UI_PREFERENCES',
+          data: {
+            expanded: { [COMPOSER_KEY]: value },
+            repo_actions: {},
+            context_bar_position: null,
+            pane_sizes: {},
+            collapsed_paths: {},
+            file_search_repo_id: null,
+            is_left_sidebar_visible: null,
+            is_right_sidebar_visible: null,
+            is_terminal_visible: null,
+            workspace_panel_states: {},
+            workspace_filters: { project_ids: [], pr_filter: 'all' },
+            workspace_sort: { sort_by: 'updated_at', sort_order: 'desc' },
+            selected_org_id: null,
+            selected_project_id: null,
+            local_project_order: [],
+            local_project_customizations: {},
+            create_draft_workspace_by_default: null,
+            kanban_project_view_selections: {},
+            kanban_project_view_preferences: {},
+          },
+        },
+      });
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return { ready, enabled, setEnabled, failed };
 }

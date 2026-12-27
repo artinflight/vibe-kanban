@@ -2,6 +2,7 @@ import { useMemo, useCallback, useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDropzone } from 'react-dropzone';
 import { useCreateMode } from '@/features/create-mode/model/useCreateMode';
+import { SavedChatMessagesPicker } from '@/shared/components/SavedChatMessagesPicker';
 import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useIsMobile } from '@/shared/hooks/useIsMobile';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
@@ -96,7 +97,7 @@ export function CreateChatBoxContainer({
   const showRepoPickerStep = !hasSelectedRepos || isSelectingRepos;
   const showChatStep = hasSelectedRepos && !isSelectingRepos;
 
-  // Attachment handling - insert markdown and track attachment IDs
+  // Append attachments and saved messages without replacing the draft.
   const handleInsertMarkdown = useCallback(
     (markdown: string) => {
       const newMessage = message.trim()
@@ -120,6 +121,8 @@ export function CreateChatBoxContainer({
     draftAttachments,
     setDraftAttachments
   );
+
+  const isEditorDisabled = !hasSelectedRepos || isUploading;
 
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
@@ -439,7 +442,13 @@ export function CreateChatBoxContainer({
                   }
                   onSend={handleSubmit}
                   isSending={createWorkspace.isPending}
-                  disabled={!hasSelectedRepos || isUploading}
+                  disabled={isEditorDisabled}
+                  footerLeftExtra={
+                    <SavedChatMessagesPicker
+                      disabled={isEditorDisabled || createWorkspace.isPending}
+                      onSelect={handleInsertMarkdown}
+                    />
+                  }
                   executor={{
                     selected: effectiveExecutor,
                     options: executorOptions,

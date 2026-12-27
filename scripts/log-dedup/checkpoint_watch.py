@@ -81,14 +81,20 @@ def snapshot(job, now, service_reader=unit):
             raise ValueError('cutover supervisor failure requires reconciliation')
         if failure.exists():
             read(failure)
+            row['terminal_failure'] = True
             raise ValueError('script failure receipt requires review')
         if status['ActiveState'] == 'active':
             if status['MainPID'] != str(job['pid']):
                 raise ValueError('script process changed')
             if now >= job['deadline_at']:
-                raise ValueError('script reached its deadline')
+                row.update(state='stalled', phase='script_deadline_reached',
+                           needs_attention=True, reason='script reached its deadline')
+                return row
             if now - value['at'] >= job['stall_seconds']:
-                raise ValueError('script has no recent verified progress')
+                row.update(state='stalled', needs_attention=True,
+                           phase='script_no_recent_progress',
+                           reason='script has no recent verified progress')
+                return row
             if result.exists():
                 row['phase'] = 'waiting_for_script_exit'
         elif (status['ActiveState'] == 'inactive' and status['MainPID'] == '0'
@@ -116,6 +122,7 @@ def snapshot(job, now, service_reader=unit):
                 accepted_checkpoint(job)
                 row.update(needs_attention=False, phase='script_checkpoint_already_accepted')
         else:
+            row['terminal_failure'] = True
             raise ValueError('script stopped without verified success')
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         # Sensor failure is itself a bounded problem event, not silent monitoring loss.

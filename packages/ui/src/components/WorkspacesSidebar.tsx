@@ -16,7 +16,10 @@ import { usePhoneLayout } from '../lib/usePhoneLayout';
 import { cn } from '../lib/cn';
 import { ErrorAlert } from './ErrorAlert';
 import { InputField } from './InputField';
-import { WorkspaceSummary } from './WorkspaceSummary';
+import {
+  WorkspaceSummary,
+  type WorkspaceSummaryProps,
+} from './WorkspaceSummary';
 import { ProjectDotNotices, type ProjectDotNotice } from './ProjectDotNotices';
 import type { AppBarHostStatus } from './AppBar';
 import {
@@ -73,8 +76,10 @@ export interface WorkspacesSidebarProps {
   activityWorkspaces?: WorkspacesSidebarWorkspace[];
   totalWorkspacesCount: number;
   archivedWorkspaces?: WorkspacesSidebarWorkspace[];
+  allArchivedWorkspaces?: WorkspacesSidebarWorkspace[];
   isLoading?: boolean;
   selectedWorkspaceId: string | null;
+  onMarkRead: (ids: string[]) => Promise<string[]>;
   onSelectWorkspace: (id: string) => void;
   onAddWorkspace?: () => void;
   searchQuery: string;
@@ -154,6 +159,7 @@ export function WorkspacesSidebarReopenTag({
 }
 
 function WorkspaceList({
+  selection,
   workspaces,
   selectedWorkspaceId,
   onSelectWorkspace,
@@ -162,6 +168,7 @@ function WorkspaceList({
 }: {
   workspaces: WorkspacesSidebarWorkspace[];
   selectedWorkspaceId: string | null;
+  selection?: WorkspaceSummaryProps['selection'];
   onSelectWorkspace: (id: string) => void;
   onOpenWorkspaceActions: (workspaceId: string) => void;
   onToggleReadLater?: (workspaceId: string) => void;
@@ -179,6 +186,7 @@ function WorkspaceList({
           }
           name={workspace.name}
           workspaceId={workspace.id}
+          selection={selection}
           filesChanged={workspace.filesChanged}
           linesAdded={workspace.linesAdded}
           linesRemoved={workspace.linesRemoved}
@@ -216,8 +224,10 @@ export function WorkspacesSidebar({
   activityWorkspaces,
   totalWorkspacesCount,
   archivedWorkspaces = [],
+  allArchivedWorkspaces = archivedWorkspaces,
   isLoading = false,
   selectedWorkspaceId,
+  onMarkRead,
   onSelectWorkspace,
   onAddWorkspace,
   searchQuery,
@@ -298,6 +308,7 @@ export function WorkspacesSidebar({
   );
   const renderWorkspaces = (rows: WorkspacesSidebarWorkspace[]) => (
     <WorkspaceList
+      selection={selection}
       workspaces={rows}
       selectedWorkspaceId={selectedWorkspaceId}
       onSelectWorkspace={onSelectWorkspace}
@@ -397,6 +408,89 @@ export function WorkspacesSidebar({
         </CollapsibleSectionHeader>
       ));
 
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const selecting = selected !== null;
+  function toggleMode() {
+    setSelected(selecting ? null : new Set());
+    setFailed(false);
+  }
+  function toggleRow(id: string) {
+    if (pending) return;
+    setFailed(false);
+    setSelected((previous) => {
+      if (!previous) return null;
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const selection = selected
+    ? { selected, pending, toggle: toggleRow }
+    : undefined;
+  let bulkActions = null;
+  if (selected) {
+    const rows = showArchive
+      ? allArchivedWorkspaces
+      : ((phone
+          ? sections.find((section) => section.id === phoneCategory)?.rows
+          : undefined) ??
+        activityWorkspaces ??
+        workspaces);
+
+    const ids = rows.filter((row) => selected.has(row.id)).map((row) => row.id);
+    const all = rows.length > 0 && ids.length === rows.length;
+    bulkActions = (
+      <div
+        className={cn(
+          'flex items-center justify-between gap-half',
+          phone ? 'phone-archive' : 'text-base'
+        )}
+      >
+        <label className="flex cursor-pointer items-center gap-half">
+          <input
+            type="checkbox"
+            checked={all}
+            disabled={pending || !rows.length}
+            onChange={() => {
+              setFailed(false);
+              setSelected(new Set(all ? [] : rows.map((row) => row.id)));
+            }}
+          />
+          Select all ({rows.length})
+        </label>
+        <button
+          type="button"
+          disabled={pending || !ids.length}
+          className="font-medium text-brand disabled:opacity-50"
+          onClick={() => submit(ids)}
+        >
+          {pending ? 'Marking read…' : 'Mark as read (' + ids.length + ')'}
+        </button>
+      </div>
+    );
+  }
+  async function submit(ids: string[]) {
+    if (pending || !ids.length) return;
+    setPending(true);
+    setFailed(false);
+    try {
+      const remaining = await onMarkRead(ids);
+      setSelected(remaining.length ? new Set(remaining) : null);
+      setFailed(remaining.length > 0);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }
+  const failure = failed && (
+    <div role="alert" className="px-base text-error">
+      Some workspaces could not be marked read. Retry the remaining selection.
+    </div>
+  );
   const headerActions: SectionAction[] = [
     {
       icon: StackIcon,
@@ -420,6 +514,17 @@ export function WorkspacesSidebar({
             <h1>{showArchive ? 'Archive' : t('common:workspaces.title')}</h1>
             <p>{totalWorkspacesCount} active workspaces</p>
           </div>
+          <button
+            type="button"
+            className="ml-auto p-base text-brand"
+            aria-label={
+              selecting ? 'Cancel' : 'Select workspaces to mark as read'
+            }
+            disabled={pending}
+            onClick={toggleMode}
+          >
+            {selecting ? 'Cancel' : 'Select'}
+          </button>
           <button
             type="button"
             className="phone-new-workspace"
@@ -508,20 +613,22 @@ export function WorkspacesSidebar({
             </>
           )}
         </div>
-        {onShowArchiveChange && (
-          <button
-            type="button"
-            className="phone-archive"
-            onClick={() => onShowArchiveChange(!showArchive)}
-          >
-            {showArchive ? (
-              <ArrowLeftIcon size={20} />
-            ) : (
-              <ArchiveIcon size={20} />
-            )}
-            {showArchive ? 'Back to workspaces' : 'Archived workspaces'}
-          </button>
-        )}
+        {failure}
+        {bulkActions ??
+          (onShowArchiveChange && (
+            <button
+              type="button"
+              className="phone-archive"
+              onClick={() => onShowArchiveChange(!showArchive)}
+            >
+              {showArchive ? (
+                <ArrowLeftIcon size={20} />
+              ) : (
+                <ArchiveIcon size={20} />
+              )}
+              {showArchive ? 'Back to workspaces' : 'Archived workspaces'}
+            </button>
+          ))}
       </div>
     );
   }
@@ -535,6 +642,20 @@ export function WorkspacesSidebar({
           title={t('common:workspaces.title')}
           collapsible={false}
           actions={headerActions}
+          headerExtra={
+            <button
+              type="button"
+              className="px-half text-brand"
+              title={selecting ? 'Cancel' : 'Select workspaces to mark as read'}
+              aria-label={
+                selecting ? 'Cancel' : 'Select workspaces to mark as read'
+              }
+              disabled={pending}
+              onClick={toggleMode}
+            >
+              {selecting ? 'Cancel' : 'Select'}
+            </button>
+          }
           className="border-b"
         />
         {assignmentControls && (
@@ -630,6 +751,7 @@ export function WorkspacesSidebar({
                   key={workspace.id}
                   name={workspace.name}
                   workspaceId={workspace.id}
+                  selection={selection}
                   filesChanged={workspace.filesChanged}
                   linesAdded={workspace.linesAdded}
                   linesRemoved={workspace.linesRemoved}
@@ -656,27 +778,29 @@ export function WorkspacesSidebar({
         )}
       </div>
 
-      {/* Fixed footer toggle - only show if there are archived workspaces */}
+      {failure}
       <div className="border-t border-primary p-base">
-        <button
-          onClick={() => onShowArchiveChange?.(!showArchive)}
-          className="w-full flex items-center gap-base text-sm text-low hover:text-normal transition-colors duration-100"
-        >
-          {showArchive ? (
-            <>
-              <ArrowLeftIcon className="size-icon-xs" />
-              <span>{t('common:workspaces.backToActive')}</span>
-            </>
-          ) : (
-            <>
-              <ArchiveIcon className="size-icon-xs" />
-              <span>{t('common:workspaces.viewArchive')}</span>
-              <span className="ml-auto text-xs bg-tertiary px-1.5 py-0.5 rounded">
-                {archivedWorkspaces.length}
-              </span>
-            </>
-          )}
-        </button>
+        {bulkActions ?? (
+          <button
+            onClick={() => onShowArchiveChange?.(!showArchive)}
+            className="w-full flex items-center gap-base text-sm text-low hover:text-normal transition-colors duration-100"
+          >
+            {showArchive ? (
+              <>
+                <ArrowLeftIcon className="size-icon-xs" />
+                <span>{t('common:workspaces.backToActive')}</span>
+              </>
+            ) : (
+              <>
+                <ArchiveIcon className="size-icon-xs" />
+                <span>{t('common:workspaces.viewArchive')}</span>
+                <span className="ml-auto text-xs bg-tertiary px-1.5 py-0.5 rounded">
+                  {archivedWorkspaces.length}
+                </span>
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

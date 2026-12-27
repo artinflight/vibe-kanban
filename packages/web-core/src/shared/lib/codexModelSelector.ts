@@ -1,13 +1,9 @@
 import type {
   BaseCodingAgent,
-  ExecutorConfig,
   ModelInfo,
   ModelSelectorConfig,
   ReasoningOption,
 } from 'shared/types';
-
-export const DEFAULT_CODEX_MODEL_ID = 'gpt-6.3-astra';
-export const DEFAULT_CODEX_REASONING_ID = 'medium';
 
 // Compatibility with deployed backends whose static catalog predates GPT-6.3.
 // Keep this list aligned with the reasoning IDs accepted by VK's Codex
@@ -25,7 +21,7 @@ const lunaModelId = 'gpt-6-luna';
 
 const currentModels: ModelInfo[] = [
   {
-    id: DEFAULT_CODEX_MODEL_ID,
+    id: 'gpt-6.3-astra',
     name: 'GPT-6.3 Astra',
     provider_id: null,
     reasoning_options: reasoningOptions,
@@ -165,48 +161,23 @@ export function normalizeCodexModelSelector(
   );
   const requiredModels = currentModels.map((required) => {
     const discovered = discoveredById.get(required.id.toLowerCase());
-    const options = discovered
-      ? mergeReasoningOptions(
-          required.reasoning_options,
-          discovered.reasoning_options
-        )
-      : required.reasoning_options;
-    return {
-      ...required,
-      provider_id: discovered ? discovered.provider_id : required.provider_id,
-      reasoning_options:
-        required.id === DEFAULT_CODEX_MODEL_ID
-          ? options.map((option) => ({
-              ...option,
-              is_default:
-                option.id.toLowerCase() === DEFAULT_CODEX_REASONING_ID,
-            }))
-          : options,
-    };
+    return discovered
+      ? {
+          ...discovered,
+          name: required.name,
+          reasoning_options: mergeReasoningOptions(
+            required.reasoning_options,
+            discovered.reasoning_options
+          ),
+        }
+      : required;
   });
 
   return {
     ...config,
-    default_model: DEFAULT_CODEX_MODEL_ID,
     models: normalizeModelDisplay([
       ...requiredModels,
       ...models.filter((model) => !currentIds.has(model.id.toLowerCase())),
     ]),
-  };
-}
-
-export function applyFrontendCodexDefault(
-  executor: BaseCodingAgent | null,
-  variant: string | null,
-  presetOptions: ExecutorConfig | null | undefined
-): ExecutorConfig | null | undefined {
-  if (executor !== 'CODEX' || (variant !== null && variant !== 'DEFAULT')) {
-    return presetOptions;
-  }
-
-  return {
-    ...(presetOptions ?? { executor }),
-    model_id: DEFAULT_CODEX_MODEL_ID,
-    reasoning_id: DEFAULT_CODEX_REASONING_ID,
   };
 }

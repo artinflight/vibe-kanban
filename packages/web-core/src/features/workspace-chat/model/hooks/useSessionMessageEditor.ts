@@ -19,8 +19,10 @@ interface UseSessionMessageEditorResult {
   setLocalMessage: (value: string) => void;
   /** Scratch data (message and variant) */
   scratchData: DraftFollowUpData | undefined;
+  scratchUpdatedAt: string | undefined;
   /** Whether scratch is loading */
   isScratchLoading: boolean;
+  isScratchReady: boolean;
   /** Whether the initial value has been applied from scratch */
   hasInitialValue: boolean;
   /** Save message and executor config to scratch */
@@ -48,10 +50,14 @@ export function useSessionMessageEditor({
     updateScratch,
     deleteScratch,
     isLoading: isScratchLoading,
+    isConnected,
+    error,
   } = useScratch(ScratchType.DRAFT_FOLLOW_UP, scratchId ?? '');
 
   const scratchData: DraftFollowUpData | undefined =
-    scratch?.payload?.type === 'DRAFT_FOLLOW_UP'
+    scratch &&
+    scratch.id === scratchId &&
+    scratch.payload.type === 'DRAFT_FOLLOW_UP'
       ? scratch.payload.data
       : undefined;
 
@@ -86,10 +92,11 @@ export function useSessionMessageEditor({
 
   // Reset load state and clear message when scratchId changes (e.g., switching to approval mode)
   useEffect(() => {
+    cancelDebouncedSave();
     hasLoadedRef.current = false;
     setHasInitialValue(false);
     setLocalMessage('');
-  }, [scratchId]);
+  }, [scratchId, cancelDebouncedSave]);
 
   // Sync local message from scratch only on initial load
   useEffect(() => {
@@ -114,7 +121,10 @@ export function useSessionMessageEditor({
     localMessage,
     setLocalMessage,
     scratchData,
+    scratchUpdatedAt: scratch?.updated_at,
     isScratchLoading,
+    isScratchReady:
+      hasInitialValue && !isScratchLoading && isConnected && !error,
     hasInitialValue,
     saveToScratch,
     clearDraft: deleteScratch,

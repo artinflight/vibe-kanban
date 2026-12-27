@@ -1,6 +1,6 @@
 import { requestWorkspaceRead } from '@/shared/lib/workspaceReadIntent';
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
@@ -74,7 +74,9 @@ import {
 } from '@phosphor-icons/react';
 import { useRemoteCloudHostsAppBarModel } from '@/shared/hooks/useRemoteCloudHosts';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
-import { projectsApi } from '@/shared/lib/api';
+import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
+import { workspaceRecordKeys } from '@/shared/hooks/useWorkspaceRecord';
+import { projectsApi, workspacesApi } from '@/shared/lib/api';
 import { paginateWorkspaceSidebar } from './workspaceSidebarPagination';
 import { useLocalParticipants } from '@/shared/hooks/useLocalParticipants';
 import {
@@ -823,7 +825,30 @@ export function WorkspacesSidebarContainer({
     return title || 'New Workspace';
   }, [draftScratch]);
 
-  // Handle workspace selection - scroll to bottom if re-selecting same workspace
+  const queryClient = useQueryClient();
+  async function markWorkspacesRead(ids: string[]) {
+    const failed: string[] = [];
+    // Bound concurrent writes and refresh the shared list once per batch.
+    for (let i = 0; i < ids.length; i += 4) {
+      await Promise.all(
+        ids.slice(i, i + 4).map(async (id) => {
+          try {
+            await workspacesApi.markSeen(id);
+          } catch {
+            failed.push(id);
+            return;
+          }
+          void queryClient.invalidateQueries({
+            queryKey: workspaceRecordKeys.byId(id, routeHostId ?? null),
+          });
+        })
+      );
+    }
+    void queryClient.invalidateQueries({ queryKey: workspaceSummaryKeys.all });
+    return failed;
+  }
+
+  // Scroll to the bottom when re-selecting the same workspace.
   const handleSelectWorkspace = useCallback(
     (id: string) => {
       if (id === selectedWorkspaceId) {
@@ -1002,12 +1027,14 @@ export function WorkspacesSidebarContainer({
       activityWorkspaces={sortedActiveWorkspaces}
       totalWorkspacesCount={sortedActiveWorkspaces.length}
       archivedWorkspaces={paginatedArchivedWorkspaces}
+      allArchivedWorkspaces={sortedArchivedWorkspaces}
       isLoading={
         isWorkspacesListLoading ||
         (localAssignmentView &&
           (assignmentQuery.isLoading || participants.isLoading))
       }
       selectedWorkspaceId={selectedWorkspaceId ?? null}
+      onMarkRead={markWorkspacesRead}
       onSelectWorkspace={handleSelectWorkspace}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}

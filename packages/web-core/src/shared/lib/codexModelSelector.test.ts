@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {
-  BaseCodingAgent,
-  ExecutorConfig,
-  ModelSelectorConfig,
-} from 'shared/types';
-import {
-  applyFrontendCodexDefault,
-  normalizeCodexModelSelector,
-} from './codexModelSelector.ts';
+import type { BaseCodingAgent, ModelSelectorConfig } from 'shared/types';
+import { normalizeCodexModelSelector } from './codexModelSelector.ts';
 
 const codex = 'CODEX' as BaseCodingAgent;
 const claude = 'CLAUDE_CODE' as BaseCodingAgent;
@@ -28,55 +21,35 @@ function configWithModels(ids: string[]): ModelSelectorConfig {
   };
 }
 
-test('defaults to GPT-6.3 Astra and keeps Luna as the only GPT-6.0 option', () => {
+test('adds GPT-6.3 Astra and GPT-6.2 Sol and Astra with every Vibe Codex reasoning tier', () => {
   const result = normalizeCodexModelSelector(
     codex,
-    configWithModels([
-      'gpt-5.5',
-      'gpt-5.6-sol',
-      'gpt-6-astra',
-      'GPT-6-SOL',
-      'GPT-6-LUNA',
-      'gpt-6.0-astra',
-      'gpt-6.1-terra',
-      'gpt-7',
-    ])
+    configWithModels(['gpt-5.5', 'gpt-5.6-sol', 'gpt-6.1-terra'])
   )!;
 
-  assert.equal(result.default_model, 'gpt-6.3-astra');
-  assert.equal(
-    result.models[1].reasoning_options.find((option) => option.is_default)?.id,
-    'medium'
-  );
+  assert.equal(result.default_model, null);
   assert.deepEqual(
-    result.models.slice(1, 4).map((model) => [model.id, model.name]),
+    result.models.slice(0, 3).map((model) => [model.id, model.name]),
     [
       ['gpt-6.3-astra', 'GPT-6.3 Astra'],
       ['gpt-6.2-astra', 'GPT-6.2 Astra'],
       ['gpt-6.2-sol', 'GPT-6.2 Sol'],
     ]
   );
-  for (const model of result.models.slice(1, 4)) {
+  for (const model of result.models.slice(0, 3)) {
     assert.deepEqual(
       model.reasoning_options.map((option) => option.id),
       ['low', 'medium', 'high', 'xhigh', 'max']
     );
   }
   assert.deepEqual(
-    result.models.map((model) => model.id),
-    [
-      'gpt-7',
-      'gpt-6.3-astra',
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-      'gpt-6.1-terra',
-      'gpt-6-luna',
-    ]
+    result.models.slice(3).map((model) => model.id),
+    ['gpt-6.1-terra', 'gpt-6-luna']
   );
 });
 
 test('preserves discovered metadata and additional backend reasoning tiers', () => {
-  const config = configWithModels(['gpt-6.3-astra']);
+  const config = configWithModels(['gpt-6.2-sol']);
   config.models[0].name = 'Backend label';
   config.models[0].reasoning_options = [
     { id: 'low', label: 'Fast responses', is_default: false },
@@ -85,54 +58,22 @@ test('preserves discovered metadata and additional backend reasoning tiers', () 
 
   const result = normalizeCodexModelSelector(codex, config)!;
 
-  const astra = result.models.filter((model) => model.id === 'gpt-6.3-astra');
-  assert.equal(astra.length, 1);
-  assert.equal(astra[0].name, 'GPT-6.3 Astra');
-  assert.deepEqual(astra[0].reasoning_options[0], {
+  const sol = result.models.find((model) => model.id === 'gpt-6.2-sol')!;
+  assert.equal(sol.name, 'GPT-6.2 Sol');
+  assert.deepEqual(sol.reasoning_options[0], {
     id: 'low',
     label: 'Fast responses',
     is_default: false,
   });
-  assert.equal(astra[0].reasoning_options.at(-1)?.id, 'ultra');
-  assert.deepEqual(
-    astra[0].reasoning_options
-      .filter((option) => option.is_default)
-      .map((option) => option.id),
-    ['medium']
+  assert.equal(sol.reasoning_options.at(-1)?.id, 'ultra');
+});
+
+test('catalog augmentation never replaces a backend default', () => {
+  const preset = configWithModels(['gpt-6.1-sol']);
+  preset.default_model = 'gpt-6.1-sol';
+  assert.equal(
+    normalizeCodexModelSelector(codex, preset)?.default_model,
+    preset.default_model
   );
-});
-
-test('uses GPT-6.3 Astra Medium only for the default Codex variant', () => {
-  const preset: ExecutorConfig = {
-    executor: codex,
-    model_id: 'gpt-6.1-sol',
-    reasoning_id: 'high',
-  };
-
-  assert.deepEqual(applyFrontendCodexDefault(codex, 'DEFAULT', preset), {
-    ...preset,
-    model_id: 'gpt-6.3-astra',
-    reasoning_id: 'medium',
-  });
-  assert.deepEqual(applyFrontendCodexDefault(codex, null, undefined), {
-    executor: codex,
-    model_id: 'gpt-6.3-astra',
-    reasoning_id: 'medium',
-  });
-  assert.equal(applyFrontendCodexDefault(codex, 'REVIEW', preset), preset);
-  assert.equal(applyFrontendCodexDefault(claude, 'DEFAULT', preset), preset);
-});
-
-test('offers Terra and Luna when the backend catalog omits them', () => {
-  const result = normalizeCodexModelSelector(codex, configWithModels([]))!;
-  for (const [id, effort] of [
-    ['gpt-6.1-terra', 'low'],
-    ['gpt-6-luna', 'medium'],
-  ]) {
-    const model = result.models.find((entry) => entry.id === id)!;
-    assert.equal(
-      model.reasoning_options.find((option) => option.is_default)?.id,
-      effort
-    );
-  }
+  assert.equal(normalizeCodexModelSelector(claude, preset), preset);
 });

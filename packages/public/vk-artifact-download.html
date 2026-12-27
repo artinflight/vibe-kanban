@@ -6,8 +6,48 @@
 <meta name="vk-artifact-download" content="vk-artifact-download-v1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>Download file — VK</title>
-<style>body{font:17px system-ui,sans-serif;color:#213440;background:#f4f7f9;margin:0;padding:8vh 20px}main{max-width:640px;margin:auto;background:white;border:1px solid #d6e0e5;border-radius:12px;padding:30px}h1{font-size:24px}#name{overflow-wrap:anywhere;font-weight:600}button{font:inherit;color:white;background:#146d86;border:0;border-radius:6px;padding:12px 22px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}#status{line-height:1.5;color:#485d69}</style>
-</head><body><main><h1>Download file</h1><p id="name"></p><button id="download" disabled>Download</button><p id="status">Checking download link…</p></main>
+<style>body{font:17px system-ui,sans-serif;color:#213440;background:#f4f7f9;margin:0;padding:8vh 20px}main{max-width:640px;margin:auto;background:white;border:1px solid #d6e0e5;border-radius:12px;padding:30px}h1{font-size:24px}#name{overflow-wrap:anywhere;font-weight:600}button{font:inherit;color:white;background:#146d86;border:0;border-radius:6px;padding:12px 22px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}#status{line-height:1.5;color:#485d69}
+      #close {
+        display: grid;
+        place-items: center;
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        background: #146d86;
+        color: white;
+        text-decoration: none;
+        font: 30px/1 system-ui, sans-serif;
+      }
+      #close:hover, #close:focus-visible { background: #09485b; }
+      #close { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 12px; }
+      body { padding-top: max(68px, 8vh); }
+</style>
+</head><body>
+<a id="close" href="/" aria-label="Close and return to Vibe" title="Return to Vibe">×</a>
+    <script>
+      // Keep the exit outside attachment content and available even on load errors.
+      (() => {
+        const exit = document.getElementById('close');
+        const workspace = new URLSearchParams(location.search).get('workspace');
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspace)) {
+          exit.href = '/workspaces/' + workspace;
+        }
+        exit.onclick = (event) => {
+          event.preventDefault();
+          const fromVibe = document.referrer.startsWith(location.origin + '/');
+          if (fromVibe && history.length > 1) {
+            history.back();
+          } else if (window.opener || (fromVibe && history.length === 1)) {
+            window.close();
+            // Mobile browsers may decline window.close().
+            setTimeout(() => location.replace(exit.href), 250);
+          } else {
+            location.replace(exit.href);
+          }
+        };
+      })();
+    </script>
+<main><h1>Download file</h1><p id="name"></p><button id="download" disabled>Download</button><p id="status">Checking download link…</p></main>
 <script>
 (() => {
   const query = new URLSearchParams(location.search);

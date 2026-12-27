@@ -13,7 +13,7 @@ class Overlay(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.addCleanup(patch.stopall)
         patch.object(release, 'LIVE', self.tmp).start()
-        patch.object(release, 'ADAPTER', release.sha(b'adapter')).start()
+        patch.object(release, 'CALLERS', {'adapter.py': release.sha(b'adapter')}).start()
         (self.tmp / 'adapter.py').write_bytes(b'adapter')
         self.file = self.tmp / 'followup_checkout.py'
         self.file.write_bytes(b'reviewed')

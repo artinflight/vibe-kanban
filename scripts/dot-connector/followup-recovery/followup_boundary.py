@@ -1,5 +1,6 @@
 """Ordinary follow-up ownership facts shared by the connector and local reconciler."""
 from contextlib import closing
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -10,6 +11,8 @@ import subprocess
 from pathlib import Path
 import re
 import sqlite3
+import stat
+import time
 import uuid
 
 import followup_checkout as check
@@ -141,7 +144,13 @@ def observe(client):
     client.sendall(fingerprint(sorted(roots)) + fingerprint(terminals))
 
 
-def owner_rows(db, wid, sid, previous):
+def terminal(status, code):
+    return ((status == 'completed' and code == 0)
+            or (status == 'failed' and isinstance(code, int) and code != 0)
+            or (status == 'killed' and (code is None or code != 0)))
+
+
+def owner_rows(db, wid, sid, previous, *, ordinary=False):
     """A queued target can mask other states. Verify actual owners independently."""
     key = uuid.UUID(wid).bytes
     latest = db.execute("""
@@ -150,8 +159,10 @@ def owner_rows(db, wid, sid, previous):
         FROM execution_processes e JOIN sessions s ON s.id=e.session_id
         WHERE s.workspace_id=? ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1
     """, (key,)).fetchone()
-    check.require(previous and latest and latest[:5] == (
-        uuid.UUID(previous).bytes, uuid.UUID(sid).bytes, 'completed', 0, 0)
+    check.require(previous and latest and latest[:2] == (
+        uuid.UUID(previous).bytes, uuid.UUID(sid).bytes)
+        and terminal(latest[2], latest[3]) and not latest[4]
+        and (ordinary or latest[2] == 'completed')
         and latest[5] and latest[6] and latest[7] == 'codingagent',
         'Latest completed turn does not own this checkout')
     busy = db.execute("""
@@ -177,66 +188,295 @@ def no_children(api, ids):
 
 # These are terminal capture failures. Missing evidence, an in-flight
 # observation and a failed publication/owner check are different states.
+HISTORY = 'completed original history observation failed'
+NO_MATCH = 'completion observation has no matching original obligation'
+MOVED = 'original repository identity changed'
 RETAINED_FAILURES = {
+    HISTORY,
+    NO_MATCH,
     'preservation IO or contract failure',
     'affected repository inventory differs from admitted turn',
-    'completion observation has no matching original obligation',
 }
 
 
-def retained_originals(db, workspace, failures):
-    """Read contemporaneous native HEADs, never reconstruct a past HEAD from today.
+# Read the writer's preserved obligations in place. This release pins the
+# same root as Green's VK_TURN_GIT_PRESERVATION_CONFIG. Never update the
+# writer's files, report, observation status, incoming inputs or queue.
+LEDGER = Path('/mnt/vk-storage/vk-combined-safe-idle-release-20261013/'
+              'release-runtime-e7d09912-20261014/github-ledger')
+RETAINED = ('completed-turn observation is unproven; original obligation retained; '
+            'scoped reconciliation required')
+MISSING = 'Failed Git observation lacks matching original commits. Review the saved turn'
+PENDING = 'Git observation is pending or incomplete. Wait for the writer to finish'
+INVENTORY = 'affected repository inventory differs from admitted turn'
 
-    This proves local objects still exist for interactive input only. It neither
-    changes an observation nor grants remote coverage, handoff or cleanup.
-    """
+
+def read_ledger(wid, eid):
+    root = LEDGER / wid
+    check.require(root.resolve(strict=True) == root and LEDGER.stat().st_uid == os.getuid()
+                  and not LEDGER.stat().st_mode & 0o077 and root.stat().st_uid == os.getuid(), MISSING)
+    with check.open_existing(root / (eid + '.json')) as source:
+        info = os.fstat(source.fileno())
+        check.require(stat.S_ISREG(info.st_mode) and info.st_size <= 4 * 1024**2
+                      and info.st_uid == os.getuid() and not info.st_mode & 0o077, MISSING)
+        raw = source.read(info.st_size + 1)
+        check.require(len(raw) == info.st_size and os.fstat(source.fileno()).st_ctime_ns == info.st_ctime_ns,
+                      MISSING)
+    record = json.loads(raw)
+    check.require(record.get('workspace') == wid and record.get('turn') == eid
+                  and record.get('version') == 2,
+                  MISSING)
+    return record, hashlib.sha256(raw).hexdigest()
+
+
+def inventory_matches(items, paths):
+    return (len(items) == len(paths) and {i['id'] for i in items} == set(paths)
+            and all(Path(i['path']) in paths[i['id']] for i in items))
+
+
+def prior_location(db, wid, execution, ident, obligation, current):
+    """Bind a carried path to the last observed turn. Never open the old checkout."""
+    old = Path(obligation['path'])
+    check.require(old.parent.parent == check.POOL and old.name == current.name
+                  and old.parent.name.startswith(wid[:4] + '-') and old != current
+                  and not obligation.get('unverifiable'), MISSING)
+    try:
+        old.parent.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise check.Hold('The earlier workspace path still exists. Review both registrations')
+    prior = db.execute("""
+        SELECT j.execution_process_id,j.request,e.session_id,r.after_head_commit
+        FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
+        JOIN sessions s ON s.id=e.session_id AND s.workspace_id=j.workspace_id
+        JOIN execution_process_repo_states r ON r.execution_process_id=e.id
+        WHERE j.workspace_id=? AND j.observation_state='observed' AND r.repo_id=?
+          AND e.dropped=0 AND e.run_reason='codingagent'
+          AND j.created_at < (SELECT created_at FROM turn_github_sync WHERE execution_process_id=?)
+        ORDER BY j.created_at DESC,j.rowid DESC LIMIT 1
+    """, (uuid.UUID(wid).bytes, uuid.UUID(ident).bytes, execution)).fetchone()
+    check.require(prior, MISSING)
+    eid = str(uuid.UUID(bytes=prior[0]))
+    session = str(uuid.UUID(bytes=prior[2]))
+    request = json.loads(prior[1])
+    anchor, digest = read_ledger(wid, eid)
+    previous = [Path(r['path']) for r in request['repositories'] if r['id'] == ident]
+    check.require(request.get('turn') == eid and request.get('workspace') == wid
+                  and request.get('session') == session and anchor.get('session') == session
+                  and len(previous) == 1 and previous[0] in (old, check.SERVING / old.parent.name / old.name)
+                  and anchor.get('observation_complete') is True
+                  and anchor['obligations'][ident] == obligation
+                  and prior[3] in obligation['commits']
+                  and [(r['path'], r['head']) for r in anchor['terminal_sources'] if r['id'] == ident]
+                  == [(str(old), prior[3])], MISSING)
+    return dict(turn=eid, ledger_sha256=digest)
+
+
+def inherited_flag(db, wid, execution, ident, before, obligation):
+    """Prove a pending turn inherited its flag from the immediate predecessor."""
+    row = db.execute("""
+        SELECT j.execution_process_id,e.session_id,r.after_head_commit,j.observation_state
+        FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
+        JOIN sessions s ON s.id=e.session_id AND s.workspace_id=j.workspace_id
+        LEFT JOIN execution_process_repo_states r ON r.execution_process_id=e.id AND r.repo_id=?
+        WHERE j.workspace_id=? AND j.created_at < (
+            SELECT created_at FROM turn_github_sync WHERE execution_process_id=?)
+        ORDER BY j.created_at DESC,j.rowid DESC LIMIT 1
+    """, (uuid.UUID(ident).bytes, uuid.UUID(wid).bytes, execution)).fetchone()
+    # ordinary_boundary also verifies every unresolved predecessor individually.
+    check.require(row and row[2] == before and row[3] in ('failed', 'pending'), MISSING)
+    eid = str(uuid.UUID(bytes=row[0]))
+    prior, digest = read_ledger(wid, eid)
+    check.require(prior.get('session') == str(uuid.UUID(bytes=row[1]))
+                  and prior.get('reason') == RETAINED and prior.get('state') == 'blocked'
+                  and prior['obligations'][ident] == obligation, MISSING)
+    return dict(turn=eid, ledger_sha256=digest)
+
+
+def verify_history(record, report, paths, states):
+    # A sticky publication failure can coexist with a complete pair of
+    # independently captured native endpoints. Require the original failed
+    # report AND its retained ledger. Neither is a successful observation.
+    heads = {str(uuid.UUID(bytes=r[0])): r[2] for r in states}
+    sources = record['terminal_sources']
+    check.require(record.get('observation_complete') is False
+                  and inventory_matches(record['terminal_inventory'], paths)
+                  and inventory_matches(record['observation_inventory'], paths)
+                  and report.get('observation_complete') is False
+                  and all(report.get(k) == record[k] for k in (
+                      'session', 'obligations', 'observation_inventory',
+                      'terminal_inventory', 'terminal_sources', 'repositories'))
+                  and len({r['id'] for r in sources}) == len(sources)
+                  and all(r['id'] in heads and r['head'] == heads[r['id']]
+                          and Path(r['path']) in paths[r['id']] for r in sources), MISSING)
+
+
+def corroborate(db, workspace, execution, session, start, finish, states, paths, request, originals, report):
+    """Separate proof for historical uncertainty, never a replacement observation."""
+    from followup_binding import when, git
+    wid = workspace['id']
+    eid = str(uuid.UUID(bytes=execution))
+    record, digest = read_ledger(wid, eid)
+    check.require(record.get('state') == 'blocked' and record.get('reason') == RETAINED
+                  and not record.get('observation_complete'), MISSING)
+    history = report.get('reason') == HISTORY
+    if history:
+        verify_history(record, report, paths, states)
+    anchors = {}
+    job_state, job_report = db.execute(
+        'SELECT state, report FROM turn_github_sync WHERE execution_process_id=? AND workspace_id=?',
+        (execution, uuid.UUID(wid).bytes)).fetchone()
+    if job_state == 'blocked':
+        blocked = json.loads(job_report or '{}')
+        check.require(blocked.get('version') == 2 and blocked.get('turn') == eid
+                      and blocked.get('workspace') == wid and blocked.get('state') == 'blocked'
+                      and blocked.get('reason') == RETAINED, MISSING)
+    else:
+        check.require(job_state == 'waiting' and job_report is None, MISSING)
+    legacy = 'session' not in request
+    check.require((legacy and 'session' not in record and 'inventory_version' not in record)
+                  or (not legacy and record.get('session') == session), MISSING)
+    check.require(request.get('outcome') == 'running' and request.get('writers_fenced') is False
+                  and set(record['obligations']) == set(paths), MISSING)
+    if 'observation_inventory' in record:
+        check.require(inventory_matches(record['observation_inventory'], paths), MISSING)
+
+    # Verify this execution was the sole writer through capture. A successor
+    # must be the immediate next turn, not a later matching commit.
+    captured = max(when(r[3]) for r in states)
+    check.require(start <= finish <= captured <= time.time(), MISSING)
+    others = db.execute("""SELECT e.id,e.created_at,e.completed_at,e.dropped,e.run_reason
+                        FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+                        WHERE s.workspace_id=? AND e.id!=?
+                        AND (julianday(e.completed_at) IS NULL OR julianday(e.completed_at)>=julianday(?))
+                        ORDER BY julianday(e.created_at),e.rowid""",
+                        (uuid.UUID(wid).bytes, execution, datetime.fromtimestamp(start, timezone.utc).isoformat()))
+    successor = next(iter(others), None)
+    if successor:
+        check.require(when(successor[1]) > captured and not successor[3]
+                      and successor[4] == 'codingagent', MISSING)
+        next_states = db.execute("""SELECT repo_id,before_head_commit,created_at
+                                  FROM execution_process_repo_states WHERE execution_process_id=?""",
+                                 (successor[0],)).fetchall()
+        check.require(len(next_states) == len(states)
+                      and {row[0]: row[1] for row in next_states} == {r[0]: r[2] for r in states}
+                      and all(0 <= when(r[2]) - when(successor[1]) <= 5 for r in next_states), MISSING)
+    for rid, before, after, end, created in states:
+        ident = str(uuid.UUID(bytes=rid))
+        obligation = record['obligations'][ident]
+        commits = obligation['commits']
+        check.require(0 <= when(created) - start <= 5 and when(end) >= finish
+                      and isinstance(commits, list) and commits, MISSING)
+        if Path(obligation['path']) not in paths[ident]:
+            # A rename leaves the inherited obligation at its original path.
+            # Native states still bind both endpoints to the same repo UUID.
+            check.require(not legacy and report.get('reason') in (NO_MATCH, None)
+                          and record.get('admission_failure') == MOVED
+                          and inventory_matches(record['observation_inventory'], paths), MISSING)
+            anchors[ident] = prior_location(db, wid, execution, ident, obligation, paths[ident][0])
+        else:
+            check.require(before in commits, MISSING)
+            if history:
+                check.require(obligation.get('unverifiable') is True and after in commits, MISSING)
+            elif obligation.get('unverifiable'):
+                # An interrupted successor can carry a previously proven local
+                # boundary. It cannot introduce an unexplained failed capture.
+                check.require(not report and not legacy and obligation['unverifiable'] is True
+                              and inventory_matches(record['observation_inventory'], paths), MISSING)
+                anchors[ident] = inherited_flag(db, wid, execution, ident, before, obligation)
+        originals[ident].update(commits)
+        if not successor:
+            # The latest interrupted turn has no successor yet. Its native
+            # after-HEAD must already exist and match this registered checkout.
+            # Never infer a missing capture from the current checkout.
+            path = paths[ident][0]
+            check.require(not path.is_symlink() and git(path, 'symbolic-ref', 'HEAD') ==
+                          'refs/heads/' + workspace['branch'] and git(path, 'rev-parse', 'HEAD') == after,
+                          MISSING)
+            if when(end) - finish > 5:
+                reflog = git(path, 'reflog', '-1', '--date=unix', '--format=%H %gD', 'HEAD')
+                match = re.fullmatch(re.escape(after) + r' HEAD@\{(\d+)\}', reflog)
+                check.require(match and int(match[1]) <= finish, MISSING)
+    return dict(ledger_sha256=digest, legacy_session=legacy, prior_evidence=anchors,
+                witness='next_start' if successor else 'registered_head',
+                successor=str(uuid.UUID(bytes=successor[0])) if successor else None)
+
+
+def retained_originals(db, workspace, failures):
+    """Return local continuation evidence. Caller separately checks the idle boundary."""
     from followup_binding import when, git
     key = uuid.UUID(workspace['id']).bytes
     repos = {str(uuid.UUID(bytes=rid)): (Path(path), name) for rid, path, name in db.execute(
         """SELECT r.id,r.path,r.name FROM repos r JOIN workspace_repos wr ON r.id=wr.repo_id
            WHERE wr.workspace_id=?""", (key,))}
+    folder = Path(workspace['container_ref']).name
+    paths = {rid: (check.POOL / folder / name, check.SERVING / folder / name)
+             for rid, (_, name) in repos.items()}
     originals = {rid: set() for rid in repos}
-    reason = 'Failed Git observation lacks matching original commits. Review the saved turn'
+    outcomes = []
     for execution in failures:
         eid = str(uuid.UUID(bytes=execution))
-        row = db.execute("""SELECT j.request,j.observation_report,e.completed_at,e.session_id
+        row = db.execute("""SELECT j.request,j.observation_report,e.completed_at,e.session_id,
+                                   e.status,e.exit_code,e.started_at,j.observation_state,j.state
                             FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
                             JOIN sessions s ON s.id=e.session_id AND s.workspace_id=j.workspace_id
                             WHERE j.execution_process_id=? AND j.workspace_id=? AND e.dropped=0
-                            AND e.status='completed' AND e.exit_code=0 AND j.state!='verified'""",
+                            AND e.run_reason='codingagent' AND j.state IN ('blocked','waiting')""",
                          (execution, key)).fetchone()
-        check.require(row and row[1] and row[2], reason)
-        request, report = json.loads(row[0]), json.loads(row[1])
-        check.require(all(r.get('workspace') == workspace['id'] and r.get('turn') == eid
-                          for r in (request, report))
-                      and request.get('session') == str(uuid.UUID(bytes=row[3]))
-                      and report.get('version') == 2 and report.get('state') == 'blocked'
-                      and report.get('reason') in RETAINED_FAILURES, reason)
-        states = db.execute("""SELECT repo_id,before_head_commit,after_head_commit,updated_at
+        check.require(row and row[2] and row[6] and terminal(row[4], row[5]), MISSING)
+        request = json.loads(row[0])
+        session = str(uuid.UUID(bytes=row[3]))
+        check.require(request.get('workspace') == workspace['id'] and request.get('turn') == eid
+                      and ('session' not in request or request['session'] == session)
+                      and repos and inventory_matches(request['repositories'], paths), MISSING)
+        report = {}
+        if row[7] == 'pending':
+            check.require(row[4] in ('killed', 'failed') and row[1] is None, PENDING)
+        else:
+            check.require(row[7] == 'failed' and row[1], MISSING)
+            report = json.loads(row[1])
+            check.require(report.get('workspace') == workspace['id'] and report.get('turn') == eid
+                          and report.get('version') == 2 and report.get('state') == 'blocked'
+                          and report.get('reason') in RETAINED_FAILURES
+                          and (report['reason'] == HISTORY or 'repositories' not in report
+                               or inventory_matches(report['repositories'], paths))
+                          and ('session' in request or report['reason'] == INVENTORY), MISSING)
+
+        states = db.execute("""SELECT repo_id,before_head_commit,after_head_commit,updated_at,created_at
                                FROM execution_process_repo_states WHERE execution_process_id=?""",
                             (execution,)).fetchall()
-        requested = request['repositories']
-        check.require(repos and len(states) == len(requested) == len(repos)
-                      and {r['id'] for r in requested} == set(repos)
-                      and {str(uuid.UUID(bytes=r[0])) for r in states} == set(repos), reason)
-        for item in requested:
-            _, name = repos[item['id']]
-            check.require(Path(item['path']) in (
-                check.POOL / Path(workspace['container_ref']).name / name,
-                check.SERVING / Path(workspace['container_ref']).name / name), reason)
-        for rid, before, after, captured in states:
-            check.require(0 <= when(captured) - when(row[2]) <= 5
-                          and all(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', c or '')
-                                  for c in (before, after)), reason)
+        check.require(len(states) == len(repos) and
+                      {str(uuid.UUID(bytes=r[0])) for r in states} == set(repos), MISSING)
+        finish = when(row[2])
+        for rid, before, after, captured, _ in states:
+            check.require(captured and when(captured) >= finish and before and after, MISSING)
             originals[str(uuid.UUID(bytes=rid))].update((before, after))
-    for rid, commits in originals.items():
-        for commit in commits:
-            try:
-                exists = git(repos[rid][0], 'rev-parse', '--verify', commit + '^{commit}') == commit
-            except (OSError, subprocess.SubprocessError):
-                exists = False
-            check.require(exists, reason)
+        lag = max(when(r[3]) - finish for r in states)
+        proof = dict(witness='native_capture')
+        # Timely native captures already bind both endpoints, including
+        # linked checkouts whose ledger uses a resolved physical leaf.
+        if (row[4] != 'completed' or 'session' not in request or lag > 5
+                or report.get('reason') == HISTORY):
+            proof = corroborate(db, workspace, execution, session, when(row[6]), finish,
+                                states, paths, request, originals, report)
+        outcomes.append(dict(execution=eid, session=session, terminal=row[4], observation=row[7],
+                             publication=row[8], capture_delay=lag,
+                             disposition='originals_retained_observation_unproven',
+                             heads={str(uuid.UUID(bytes=r[0])): [r[1], r[2]] for r in states}, **proof))
 
+    for rid, commits in originals.items():
+        check.require(commits and all(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', c) for c in commits),
+                      MISSING)
+        ordered = sorted(commits)
+        try:
+            objects = git(repos[rid][0], 'cat-file', '--batch-check=%(objectname) %(objecttype)',
+                          stdin=('\n'.join(ordered) + '\n').encode()).splitlines()
+        except (OSError, subprocess.SubprocessError):
+            raise check.Hold(MISSING) from None
+        check.require(objects == [c + ' commit' for c in ordered], MISSING)
+    return dict(scope='ordinary_input_only', observation_repaired=False, turns=outcomes,
+                local_commits={rid: sorted(commits) for rid, commits in originals.items()})
 
 def ordinary_boundary(api, sid, wid, ids, target, custody):
     """Green permits ordinary input while retaining historical uncertainty.
@@ -249,7 +489,7 @@ def ordinary_boundary(api, sid, wid, ids, target, custody):
     no_children(api, ids)
     with closing(sqlite3.connect(check.DATABASE.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
         db.execute('BEGIN')
-        latest = owner_rows(db, wid, sid, target['predecessor_execution_id'])
+        latest = owner_rows(db, wid, sid, target['predecessor_execution_id'], ordinary=True)
         key = uuid.UUID(wid).bytes
         check.require(db.execute('SELECT branch,container_ref FROM workspaces WHERE id=?', (key,)).fetchone()
                       == (workspace['branch'], workspace['container_ref']), 'Workspace binding changed')
@@ -260,12 +500,12 @@ def ordinary_boundary(api, sid, wid, ids, target, custody):
         check.require(records and len(records) <= 4096 and records[0][0] == latest[0]
                       and [(str(uuid.UUID(bytes=r[0])), r[2]) for r in records[:64]] == visible,
                       'Native Git observations changed. Refresh the workspace')
-        check.require(all(row[2] in ('observed', 'failed') for row in records),
+        check.require(all(row[2] in ('observed', 'failed', 'pending') for row in records),
                       'Git observation is pending or incomplete. Wait for the writer to finish')
         check.quiescent({row[1] for row in records})
-        failed = [row[0] for row in records if row[2] == 'failed']
-        if failed:
-            retained_originals(db, workspace, failed)
+        unresolved = [row[0] for row in records if row[2] != 'observed']
+        if unresolved:
+            retained_originals(db, workspace, unresolved)
     if target['conflicting_jobs']:
         root = Path(workspace['container_ref']).resolve(strict=True)
         roots = [root]

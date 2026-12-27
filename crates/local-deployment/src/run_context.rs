@@ -365,8 +365,8 @@ impl RunContext {
             }
         })
         .ok();
-        {
-            let mut state = state.lock().map_err(|_| io::Error::other("context lock"))?;
+        let directories = {
+            let state = state.lock().map_err(|_| io::Error::other("context lock"))?;
             let mut directories = BTreeSet::new();
             for path in &state.paths {
                 // Missing optional parents are covered by the nearest existing
@@ -388,13 +388,20 @@ impl RunContext {
                     }
                 }
             }
-            if let Some(watcher) = &mut watcher {
-                for dir in directories {
-                    if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
-                        state.gaps.insert("watcher-unavailable".into());
-                    }
-                }
-            } else {
+            directories
+        };
+        // watch() waits for the native event loop to acknowledge registration.
+        // That loop also runs our callback, which acquires state. Holding state
+        // here can deadlock startup and the backend's global admission lock.
+        let mut watcher_unavailable = watcher.is_none();
+        if let Some(watcher) = &mut watcher {
+            for dir in directories {
+                watcher_unavailable |= watcher.watch(&dir, RecursiveMode::NonRecursive).is_err();
+            }
+        }
+        {
+            let mut state = state.lock().map_err(|_| io::Error::other("context lock"))?;
+            if watcher_unavailable {
                 state.gaps.insert("watcher-unavailable".into());
             }
             // Establish the baseline after arming; events during capture are
@@ -486,6 +493,44 @@ mod tests {
 
     fn record(path: &Path) -> Value {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn startup_with_native_access_events_does_not_deadlock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = fixture();
+        let docs = root.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("CURRENT_STATUS.md"), "current").unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let writer_running = running.clone();
+        let instruction = root.path().join("AGENTS.md");
+        let reader = std::thread::spawn(move || {
+            while writer_running.load(Ordering::Acquire) {
+                // Even ignored access events acquire the callback's state lock.
+                let _ = fs::read(&instruction);
+                std::thread::yield_now();
+            }
+        });
+        let (done, result) = std::sync::mpsc::channel();
+        let path = root.path().to_path_buf();
+        let starter = std::thread::spawn(move || {
+            for _ in 0..20 {
+                let context = start(&path, false);
+                let record_path = context.state.lock().unwrap().destination.clone();
+                context.finish();
+                let observed = record(&record_path);
+                assert_eq!(observed["lifecycle"], "ended");
+                assert_eq!(observed["classification"], "observed-stable");
+            }
+            done.send(()).unwrap();
+        });
+        let completed = result.recv_timeout(Duration::from_secs(10));
+        running.store(false, Ordering::Release);
+        reader.join().unwrap();
+        completed.expect("native callbacks must not deadlock watch registration");
+        starter.join().unwrap();
     }
 
     #[test]

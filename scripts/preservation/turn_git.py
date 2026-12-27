@@ -507,6 +507,70 @@ class Engine:
                     admission_validated=True, inventory_version=INVENTORY_VERSION,
                     admitted_inventory=record['admitted_inventory'], provider_started=False)
 
+    def linked_capture(self, request, record, completing=False):
+        """Bind interactive, unpublished capture to the native source worktree.
+
+        Alias changes are eligible only for a single registered Git worktree.
+        Never move an admitted publication inventory or edit a prior record.
+        """
+        source = request.get('observation_source')
+        items = request['repositories']
+        if not source or len(items) != 1 or not request.get('session'):
+            return None
+        item = items[0]
+        ident = item['id']
+        if ident in self.config['repositories']:
+            return None
+        if completing and (not record.get('linked_capture') or
+                           record.get('admission_failure') != 'repository has no approved publication policy'):
+            return None
+        raw = Path(item['path'])
+        logical = raw.parent.resolve(strict=True) / raw.name
+        actual = raw.resolve(strict=True)
+        prior = record['obligations'].get(ident)
+        if not raw.is_symlink() and not (actual / '.git').is_file() and not completing:
+            return None
+        invalid = 'unproven linked checkout for original capture'
+        require(source['id'] == ident and raw.is_absolute() and
+                Path(source['path']).is_absolute() and
+                (actual / '.git').is_file() and not (actual / '.git').is_symlink(), invalid)
+        source_root = Path(source['path']).resolve(strict=True)
+        require((source_root / '.git').is_dir(), invalid)
+        common = (source_root / '.git').resolve(strict=True)
+        admin = Path(line(actual, 'rev-parse', '--path-format=absolute', '--git-dir')).resolve(strict=True)
+        require(common == source_root / '.git' and admin.parent == common / 'worktrees' and
+                Path(line(actual, 'rev-parse', '--path-format=absolute', '--git-common-dir')).resolve() == common and
+                Path((admin / 'gitdir').read_text().strip()).resolve(strict=True) == actual / '.git' and
+                not (admin / 'locked').exists(), invalid)
+        branch = line(actual, 'symbolic-ref', 'HEAD')
+        owners = [r.split(b'\0') for r in git(actual, 'worktree', 'list', '--porcelain', '-z').split(b'\0\0')
+                  if b'branch ' + branch.encode() in r.split(b'\0')]
+        require(branch.startswith('refs/heads/') and len(owners) == 1 and
+                owners[0][0] == b'worktree ' + os.fsencode(actual) and
+                not any(v.startswith((b'locked', b'prunable')) for v in owners[0]), invalid)
+        binding = dict(id=ident, logical=str(logical), common=str(common))
+        if completing:
+            require(record['linked_capture'] == binding and record.get('session') == request['session']
+                    and record['workspace'] == request['workspace'] and record['turn'] == request['turn']
+                    and record.get('config') == digest(self.config) and not record['repositories']
+                    and not record.get('observation_complete'), invalid)
+        if prior and prior['path'] != str(actual):
+            # Legacy ledgers name the original physical workspace leaf. Later
+            # transitions must carry the exact original native binding forward.
+            require(not prior.get('unverifiable') and prior.get('commits') and
+                    (prior.get('source_binding') == binding or
+                     ('source_binding' not in prior and prior['path'] == str(logical))), invalid)
+            for commit in prior['commits']:
+                require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit) and
+                        line(actual, 'rev-parse', '--verify', commit + '^{commit}') == commit, invalid)
+            prior['previous_paths'] = sorted(set(prior.get('previous_paths', []) + [prior['path']]))
+            prior['path'] = str(actual)
+        if prior and 'source_binding' in prior:
+            require(prior['source_binding'] == binding, invalid)
+        require(raw.resolve(strict=True) == actual and
+                Path(line(actual, 'rev-parse', '--absolute-git-dir')).resolve(strict=True) == admin, invalid)
+        return binding, dict(id=ident, path=str(actual))
+
     def begin(self, request):
         path = self.state_path(request)
         require(not path.exists(), 'turn already registered; do not overwrite prior evidence')
@@ -526,7 +590,13 @@ class Engine:
         atomic_json(path, record)
         try:
             require(bool(request['repositories']), 'empty affected repository inventory')
+            capture = self.linked_capture(request, record)
             request = dict(request, repositories=canonical_inventory(request['repositories']))
+            if capture:
+                binding, entry = capture
+                require(entry == inventory_identity(request['repositories'])[0],
+                        'linked checkout changed during original capture')
+                record['linked_capture'] = binding
             require(len({i['id'] for i in request['repositories']}) == len(request['repositories']),
                     'duplicate repository inventory')
             # Capture authority is the exact requested inventory, not the subset
@@ -542,6 +612,8 @@ class Engine:
             for item in request['repositories']:
                 try:
                     self.observe(record, item)
+                    if capture:
+                        record['obligations'][item['id']]['source_binding'] = binding
                 except Blocked as error:
                     errors.append(str(error))
                 finally:
@@ -904,6 +976,7 @@ class Engine:
         record = read_json(path)
         require(record['version'] == VERSION and record['workspace'] == request['workspace'] and
                 record['turn'] == request['turn'], 'completion observation owner differs from admitted turn')
+        capture = self.linked_capture(request, record, completing=True)
         try:
             request = dict(request, repositories=canonical_inventory(request['repositories']))
         except (Blocked, OSError):
@@ -911,6 +984,12 @@ class Engine:
         inventory = sorted(record.get('observation_inventory', record['repositories']), key=lambda i: i['id'])
         require('session' not in record or record['session'] == request.get('session'),
                 'completion owner session changed')
+        if capture:
+            binding, destination = capture
+            require(len(inventory) == 1 and inventory[0]['id'] == binding['id'] and
+                    record['obligations'][binding['id']].get('source_binding') == binding,
+                    'completion source binding changed')
+            inventory = [destination]
         require(inventory and [(e['id'], e['path']) for e in inventory] ==
                 [(i['id'], str(Path(i['path']).resolve())) for i in request['repositories']],
                 'affected repository inventory differs from admitted turn')
@@ -966,7 +1045,8 @@ class Engine:
         path = self.state_path(request)
         record = read_json(path)
         if record.get('admission_failure') == 'repository has no approved publication policy' and record.get('observation_complete') is True:
-            capture = record.get('observation_inventory') or record.get('reconciled_observation_inventory')
+            capture = (record.get('terminal_inventory') if record.get('linked_capture') else
+                       record.get('observation_inventory') or record.get('reconciled_observation_inventory'))
             require(record['version'] == VERSION and record['workspace'] == request['workspace'] and
                     record['turn'] == request['turn'] and capture and sorted(capture, key=lambda i: i['id']) ==
                     [dict(id=i['id'], path=str(Path(i['path']).resolve())) for i in request['repositories']],

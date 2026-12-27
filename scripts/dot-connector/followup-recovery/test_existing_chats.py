@@ -1,4 +1,6 @@
 """Exercise real registered worktrees and rollback without a running Vibe."""
+from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -82,7 +85,7 @@ class ExistingChat(unittest.TestCase):
             CREATE TABLE execution_processes(id,session_id,status,exit_code,dropped,completed_at,
                                              started_at,run_reason,created_at);
             CREATE TABLE execution_process_repo_states(execution_process_id,repo_id,
-                                                       before_head_commit,after_head_commit,updated_at);
+                                                       before_head_commit,after_head_commit,updated_at,created_at);
             CREATE TABLE coding_agent_turns(execution_process_id,summary);
             CREATE TABLE turn_github_sync(workspace_id,execution_process_id,writer_group,observation_state,request,created_at,state,observation_report);
             CREATE TABLE turn_github_sync_incoming(workspace_id,id,state);
@@ -108,15 +111,14 @@ class ExistingChat(unittest.TestCase):
                        capture_output=True, check=True, timeout=5)
 
     def add_turn(self, eid, before, after):
-        from datetime import datetime, timezone
         def stamp(delta):
             return datetime.fromtimestamp(self.path.lstat().st_ctime + delta, timezone.utc).isoformat()
         self.eid = eid
         self.db.execute("""INSERT INTO execution_processes VALUES(?,?,'completed',0,0,?,?,'codingagent',?)""",
                         (key(eid), key(SID), stamp(1), stamp(-1), stamp(-1)))
         self.db.execute("INSERT INTO coding_agent_turns VALUES(?,'done')", (key(eid),))
-        self.db.execute("INSERT INTO execution_process_repo_states VALUES(?,?,?,?,?)",
-                        (key(eid), key(RID), before, after, stamp(2)))
+        self.db.execute("INSERT INTO execution_process_repo_states VALUES(?,?,?,?,?,?)",
+                        (key(eid), key(RID), before, after, stamp(2), stamp(-1)))
         req = dict(workspace=WID, session=SID, turn=eid, repositories=[dict(id=RID, path=str(self.path))])
         self.db.execute("INSERT INTO turn_github_sync VALUES(?,?,4000000000,'failed',?,?,'waiting',?)",
                         (key(WID), key(eid), json.dumps(req), stamp(-1), json.dumps(
@@ -278,7 +280,6 @@ class ExistingChat(unittest.TestCase):
         self.post.assert_not_called()
 
     def test_same_commit_requires_the_exact_worktree_checkout_reflog(self):
-        from datetime import datetime, timezone
         def timestamp(value):
             return datetime.fromtimestamp(value, timezone.utc).isoformat()
         self.db.execute("UPDATE workspaces SET branch='current'")
@@ -326,6 +327,503 @@ class ExistingChat(unittest.TestCase):
         self.assertEqual(binding.reconcile(*keys), 'bound')
         self.assertEqual(self.branch(), 'next')
         self.post.assert_called_once()
+
+    def fresh_monitor(self):
+        # Ordinary Vibe checkout, not the linked-repository fixture.
+        self.path.unlink()
+        self.git(self.actual, 'worktree', 'move', str(self.actual), str(self.path))
+        self.actual = self.path
+        self.db.executescript("""
+            ALTER TABLE workspaces ADD COLUMN name DEFAULT 'Test';
+            ALTER TABLE workspaces ADD COLUMN task_id;
+            ALTER TABLE sessions ADD COLUMN executor DEFAULT 'CODEX';
+            UPDATE workspaces SET branch='current';
+            UPDATE execution_processes SET created_at='2020-01-01',completed_at='2020-01-01';
+            UPDATE execution_process_repo_states SET updated_at='2020-01-01';
+        """)
+        self.registry = self.pool.parent / 'registry'
+        self.registry.mkdir()
+        patch.object(binding, 'registry', return_value=self.registry).start()
+        return binding.TurnMonitor()
+
+    def switch_turn(self, *, commit=True, branch='gallery'):
+        # Let real filesystem timestamps separate the old bundles from the switch.
+        time.sleep(0.015)
+        started = datetime.now(timezone.utc).isoformat()
+        before = binding.git(self.path, 'rev-parse', 'HEAD')
+        if commit:
+            self.git(self.path, 'switch', '-c', branch, 'main')
+            self.git(self.path, 'commit', '--allow-empty', '-m', 'fix')
+        else:
+            self.git(self.path, 'switch', '-c', branch)
+        after = binding.git(self.path, 'rev-parse', 'HEAD')
+        finished = datetime.now(timezone.utc).isoformat()
+        self.add_turn(str(uuid.uuid4()), before, after)
+        self.db.execute('UPDATE execution_processes SET started_at=?,created_at=?,completed_at=? WHERE id=?',
+                        (started, started, finished, key(self.eid)))
+        self.db.execute('UPDATE execution_process_repo_states SET updated_at=? WHERE execution_process_id=?',
+                        (finished, key(self.eid)))
+        return before, after
+
+    def old_bundle(self, number=0):
+        file = self.path / 'frontend/dist/assets' / f'index-{number}.js'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f'export default {number};')
+        self.git(self.path, 'hash-object', '-w', '--no-filters', str(file))
+        return file
+
+    def history(self, status='killed', *, legacy=True, successor=True, lag=7):
+        self.fresh_monitor()
+        root = self.pool.parent / 'ledger'
+        (root / WID).mkdir(mode=0o700, parents=True)
+        root.chmod(0o700)
+        patch.object(boundary, 'LEDGER', root).start()
+        before, after = self.db.execute(
+            'SELECT before_head_commit,after_head_commit FROM execution_process_repo_states').fetchone()
+        # Only modify disposable native records. The real switch, objects and
+        # checkout still go through the normal Git and receipt readers.
+        def moment(seconds):
+            return datetime.fromtimestamp(1700000000 + seconds, timezone.utc).isoformat()
+        self.db.execute("""UPDATE execution_processes SET created_at=?,started_at=?,completed_at=?,
+                           status=?,exit_code=?""", (moment(0), moment(0), moment(60), status,
+                                                    {'killed': None, 'completed': 0, 'failed': 1}[status]))
+        self.db.execute("UPDATE execution_process_repo_states SET created_at=?,updated_at=?",
+                        (moment(0), moment(60+lag)))
+        request = dict(workspace=WID, turn=EID, outcome='running', writers_fenced=False,
+                       repositories=[dict(id=RID, path=str(self.path))])
+        held = dict(version=2, workspace=WID, turn=EID, state='blocked', reason=boundary.RETAINED)
+        record = dict(held, obligations={RID: dict(path=str(self.path), commits=[before])})
+        if not legacy:
+            request['session'] = record['session'] = SID
+            record['inventory_version'] = 1
+            record['observation_inventory'] = request['repositories']
+        path = root / WID / (EID + '.json')
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        obs = 'pending' if status == 'killed' else 'failed'
+        report = None if status == 'killed' else json.dumps(dict(
+            held, reason=boundary.INVENTORY, repositories=request['repositories']))
+        self.db.execute("""UPDATE turn_github_sync SET request=?,state='blocked',created_at=?,
+                         observation_state=?,observation_report=?""", (json.dumps(request), moment(0), obs, report))
+        if successor:
+            self.add_turn(str(uuid.uuid4()), after, after)
+            self.db.execute("""UPDATE turn_github_sync SET observation_state='observed',
+                               observation_report=NULL WHERE execution_process_id!=?""", (key(EID),))
+        self.db.execute('ALTER TABLE turn_github_sync ADD COLUMN report')
+        self.db.execute('UPDATE turn_github_sync SET report=? WHERE execution_process_id=?',
+                        (json.dumps(held), key(EID)))
+        return path
+
+    def test_old_interrupted_capture_admits_one_new_request_without_changing_history(self):
+        file = self.history()
+        # Begin at the serving alias so the mock editor route does not
+        # perform its unrelated, normal workspace path migration.
+        self.db.execute('UPDATE workspaces SET container_ref=?', (str(self.serving / self.workspace.name),))
+        original = (check.DATABASE.read_bytes(), file.read_bytes())
+        self.send()
+        self.send()
+        self.post.assert_called_once()
+        self.assertEqual((check.DATABASE.read_bytes(), file.read_bytes()), original)
+        self.assertEqual(self.branch(), 'current')
+        self.assertEqual(self.db.execute('SELECT state FROM turn_github_sync_incoming').fetchone(),
+                         ('received',))
+
+    def test_legacy_late_completed_capture_has_separate_unproven_disposition(self):
+        self.history('completed')
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        result = boundary.retained_originals(self.db, workspace, [key(EID)])
+        self.assertFalse(result['observation_repaired'])
+        self.assertEqual(result['turns'][0]['witness'], 'next_start')
+        self.assertEqual(result['turns'][0]['observation'], 'failed')
+        self.send()
+        self.post.assert_called_once()
+
+    def test_legacy_failed_owner_no_longer_poisonous(self):
+        self.history('failed', lag=2)
+        self.send()
+        self.post.assert_called_once()
+
+    def test_latest_killed_owner_can_receive_but_cannot_authorize_branch_move(self):
+        self.history(legacy=False, successor=False, lag=2)
+        with self.assertRaises(check.Hold):
+            boundary.owner_rows(self.db, WID, SID, EID)
+        self.send()
+        self.post.assert_called_once()
+
+    def test_latest_late_interruption_requires_contemporaneous_head_reflog(self):
+        self.history(legacy=False, successor=False)
+        # Initially the worktree reflog postdates the simulated historical
+        # interruption. Even an identical current tip cannot prove that capture.
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+        now = time.time()
+        def moment(offset):
+            return datetime.fromtimestamp(now + offset, timezone.utc).isoformat()
+        self.db.execute('UPDATE execution_processes SET created_at=?,started_at=?,completed_at=?',
+                        (moment(-10), moment(-10), moment(0)))
+        self.db.execute('UPDATE execution_process_repo_states SET created_at=?,updated_at=?',
+                        (moment(-10), moment(7)))
+        with patch.object(boundary.time, 'time', return_value=now+8):
+            self.send()
+        self.post.assert_called_once()
+
+    def test_pending_after_termination_keeps_live_writer_and_queued_work_holds(self):
+        self.history(legacy=False, successor=False, lag=1)
+        self.db.execute('UPDATE turn_github_sync SET writer_group=?', (os.getpgrp(),))
+        with self.assertRaisesRegex(check.Hold, 'writer is still active'):
+            self.send()
+        self.db.execute('UPDATE turn_github_sync SET writer_group=4000000000')
+        self.db.execute('INSERT INTO turn_github_sync_user_queue VALUES(?)', (key(WID),))
+        with self.assertRaisesRegex(check.Hold, 'active owner, job or queue'):
+            self.send()
+        self.post.assert_not_called()
+        self.assertFalse(dispatch.JOURNAL.exists())
+
+    def test_latest_failed_owner_needs_same_checkout_and_no_active_producer(self):
+        self.history('failed', legacy=False, successor=False, lag=2)
+        self.db.execute("INSERT INTO subagent_jobs VALUES(?,'running')", (key(SID),))
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+        self.db.execute("DELETE FROM subagent_jobs")
+        self.send()
+        self.post.assert_called_once()
+
+    def sticky_history(self, *, successor=True):
+        path = self.history('completed', legacy=False, successor=successor, lag=7 if successor else 1)
+        record = json.loads(path.read_text())
+        head = binding.git(self.path, 'rev-parse', 'current')
+        obligation = record['obligations'][RID]
+        obligation.update(unverifiable=True, commits=obligation['commits'] + [head])
+        record.update(observation_complete=False, terminal_inventory=record['observation_inventory'],
+                      repositories=[], terminal_sources=[dict(id=RID, path=str(self.path), head=head)])
+        path.write_text(json.dumps(record))
+        self.db.execute("UPDATE turn_github_sync SET observation_report=? WHERE execution_process_id=?",
+                        (json.dumps(dict(record, reason=boundary.HISTORY)), key(EID)))
+        return path, record
+
+    def test_sticky_unverifiable_has_separate_native_proof(self):
+        path, record = self.sticky_history()
+        original = path.read_bytes()
+        self.send()
+        self.send()
+        self.post.assert_called_once()
+        self.assertEqual(path.read_bytes(), original)
+        self.assertTrue(record['obligations'][RID]['unverifiable'])
+
+    def test_partial_source_list_needs_both_originals_and_successor(self):
+        path, record = self.sticky_history()
+        record['terminal_sources'] = []
+        path.write_text(json.dumps(record))
+        with self.assertRaises(check.Hold):
+            self.send()  # report still disagrees
+        self.db.execute("UPDATE turn_github_sync SET observation_report=? WHERE execution_process_id=?",
+                        (json.dumps(dict(record, reason=boundary.HISTORY)), key(EID)))
+        self.send()
+        self.post.assert_called_once()
+
+    def test_interrupted_successor_can_only_inherit_a_bound_flag(self):
+        path, original = self.sticky_history()
+        next_path = path.with_name(self.eid + '.json')
+        carried = dict(original, turn=self.eid)
+        for field in ('terminal_inventory', 'terminal_sources', 'observation_complete'):
+            carried.pop(field)
+        next_path.write_text(json.dumps(carried))
+        next_path.chmod(0o600)
+        self.db.execute("""UPDATE execution_processes SET status='killed',exit_code=NULL,
+                         created_at='2024-01-01',started_at='2024-01-01',completed_at='2024-01-02'
+                         WHERE id!=?""", (key(EID),))
+        self.db.execute("""UPDATE execution_process_repo_states SET created_at='2024-01-01',
+                         updated_at='2024-01-02' WHERE execution_process_id!=?""", (key(EID),))
+        self.db.execute("""UPDATE turn_github_sync SET observation_state='pending',
+                         request=json_set(request,'$.outcome','running','$.writers_fenced',json('false'))
+                         WHERE execution_process_id!=?""", (key(EID),))
+        carried['obligations'][RID]['commits'].append('c' * 40)
+        next_path.write_text(json.dumps(carried))
+        with self.assertRaises(check.Hold):
+            self.send()
+        carried['obligations'][RID]['commits'].pop()
+        next_path.write_text(json.dumps(carried))
+        self.send()
+        self.post.assert_called_once()
+
+    def test_timely_no_match_keeps_native_capture_path_for_linked_checkouts(self):
+        self.db.execute("UPDATE turn_github_sync SET observation_report=json_set(observation_report,"
+                        "'$.reason',?)", (boundary.NO_MATCH,))
+        self.db.execute("UPDATE workspaces SET branch='current'")
+        self.send()
+        self.post.assert_called_once()
+
+    def test_sticky_history_with_unrelated_or_missing_commit_holds(self):
+        path, record = self.sticky_history(successor=False)
+        commits = record['obligations'][RID]['commits']
+        for invalid in [commits[:1], commits[1:], commits + ['d' * 40]]:
+            record['obligations'][RID]['commits'] = invalid
+            path.write_text(json.dumps(record))
+            self.db.execute("UPDATE turn_github_sync SET observation_report=?",
+                            (json.dumps(dict(record, reason=boundary.HISTORY)),))
+            with self.assertRaises(check.Hold):
+                self.send()
+        self.post.assert_not_called()
+
+    def moved_history(self):
+        path = self.history('completed', legacy=False, lag=7)
+        record = json.loads(path.read_text())
+        old = str(self.pool / (WID[:4] + '-original') / 'repo')
+        obligation = record['obligations'][RID]
+        obligation['path'] = old
+        record.update(admission_failure=boundary.MOVED)
+        path.write_text(json.dumps(record))
+        self.db.execute("UPDATE turn_github_sync SET observation_report=json_set(observation_report,"
+                        "'$.reason',?) WHERE execution_process_id=?", (boundary.NO_MATCH, key(EID)))
+        eid = str(uuid.uuid4())
+        anchor = dict(record, turn=eid, observation_complete=True,
+                      terminal_sources=[dict(id=RID, path=old, head=obligation['commits'][0])])
+        previous = path.with_name(eid + '.json')
+        previous.write_text(json.dumps(anchor))
+        previous.chmod(0o600)
+        self.db.execute("""INSERT INTO execution_processes SELECT ?,session_id,status,exit_code,
+            dropped,'2022-01-02', '2022-01-01',run_reason,'2022-01-01'
+            FROM execution_processes WHERE id=?""", (key(eid), key(EID)))
+        self.db.execute("""INSERT INTO execution_process_repo_states SELECT ?,repo_id,before_head_commit,
+            before_head_commit,'2022-01-02','2022-01-01' FROM execution_process_repo_states
+            WHERE execution_process_id=?""", (key(eid), key(EID)))
+        self.db.execute("""INSERT INTO turn_github_sync SELECT workspace_id,?,writer_group,'observed',
+            json_set(request,'$.turn',?,'$.repositories[0].path',?),'2022-01-01',state,NULL,NULL
+            FROM turn_github_sync WHERE execution_process_id=?""", (key(eid), eid, old, key(EID)))
+        return previous, anchor
+
+    def test_renamed_workspace_proves_old_obligation_even_after_new_commit(self):
+        previous, anchor = self.moved_history()
+        self.send()
+        self.send()
+        self.post.assert_called_once()
+        self.assertEqual(json.loads(previous.read_text()), anchor)
+
+    def test_rename_requires_matching_owner_path_and_native_endpoint(self):
+        previous, anchor = self.moved_history()
+        old = Path(anchor['obligations'][RID]['path']).parent
+        old.mkdir()
+        with self.assertRaises(check.Hold):
+            self.send()
+        old.rmdir()
+        for change in [dict(session=RID), dict(observation_complete=False), dict(terminal_sources=[]),
+                       dict(obligations={RID: dict(path='/unrelated', commits=[])})]:
+            previous.write_text(json.dumps(dict(anchor, **change)))
+            with self.assertRaises(check.Hold):
+                self.send()
+        self.post.assert_not_called()
+        self.assertFalse(dispatch.JOURNAL.exists())
+
+    def test_missing_or_modified_ledger_fails_closed(self):
+        file = self.history()
+        record = json.loads(file.read_text())
+        for change in (dict(session=SID), dict(workspace=RID), dict(turn=RID),
+                       dict(reason='unexpected'), dict(observation_complete=True),
+                       dict(obligations={}), dict(observation_inventory=[])):
+            with self.subTest(change=change):
+                file.write_text(json.dumps(dict(record, **change)))
+                with self.assertRaises(check.Hold):
+                    self.send()
+        record['obligations'][RID]['commits'].append('1' * 40)
+        file.write_text(json.dumps(record))
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+
+    def test_late_capture_cannot_use_an_overlapping_or_mismatched_successor(self):
+        self.history()
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=? WHERE execution_process_id!=?',
+                        (binding.git(self.path, 'rev-parse', 'prior'), key(EID)))
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=after_head_commit WHERE execution_process_id!=?',
+                        (key(EID),))
+        self.db.execute('UPDATE execution_processes SET created_at=\'2023-11-14T22:14:21+00:00\' WHERE id!=?',
+                        (key(EID),))
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+
+    def test_current_head_does_not_replace_missing_terminal_evidence(self):
+        self.history(legacy=False, successor=False, lag=2)
+        self.db.execute('UPDATE execution_process_repo_states SET after_head_commit=NULL')
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+
+    def test_pending_with_changed_session_report_or_owner_must_hold(self):
+        self.history(legacy=False)
+        for query in ("UPDATE turn_github_sync SET report='{}'",
+                      "UPDATE turn_github_sync SET observation_report='{}'",
+                      "UPDATE turn_github_sync SET request=json_set(request,'$.session','wrong')",
+                      "UPDATE execution_processes SET dropped=1",
+                      "UPDATE execution_processes SET status='running'",
+                      "UPDATE execution_processes SET status='completed',exit_code=0",
+                      "UPDATE execution_process_repo_states SET after_head_commit=''",
+                      "UPDATE execution_process_repo_states SET updated_at=created_at"):
+            self.db.execute('SAVEPOINT fixture')
+            with self.subTest(query=query):
+                self.db.execute(query)
+                with self.assertRaises(check.Hold):
+                    self.send()
+            self.db.execute('ROLLBACK TO fixture')
+            self.db.execute('RELEASE fixture')
+        self.post.assert_not_called()
+        self.assertFalse(dispatch.JOURNAL.exists())
+
+    def test_first_browser_switch_after_commit_preserves_27_preexisting_bundles(self):
+        monitor = self.fresh_monitor()
+        files = [self.old_bundle(i) for i in range(27)]
+        def snapshot():
+            return [(f.read_bytes(), f.stat().st_ino, f.stat().st_ctime_ns) for f in files]
+        original = snapshot()
+        before, after = self.switch_turn()
+        self.db.execute("UPDATE turn_github_sync SET observation_state='pending'")
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.db.execute("UPDATE turn_github_sync SET observation_state='observed'")
+        monitor.poll()
+        self.assertEqual(self.branch(), 'gallery')
+        self.assertEqual(binding.git(self.path, 'rev-parse', 'current'), before)
+        self.assertEqual(binding.git(self.path, 'rev-parse', 'HEAD'), after)
+        self.assertEqual(snapshot(), original)
+        self.assertEqual(json.loads((self.registry / SID).read_text()), [WID, self.eid])
+        self.assertEqual(self.db.execute('SELECT * FROM turn_github_sync_incoming').fetchall(),
+                         [(key(WID), key(INPUT), 'received')])
+        self.request.assert_not_called()
+        self.post.assert_not_called()
+        monitor.poll()
+        self.send()
+        self.request.assert_not_called()
+        self.post.assert_called_once()
+
+    def test_first_same_tip_switch_waits_for_completion_then_checks_again(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn(commit=False)
+        self.db.execute("UPDATE execution_processes SET status='running' WHERE id=?", (key(self.eid),))
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.db.execute("UPDATE execution_processes SET status='completed' WHERE id=?", (key(self.eid),))
+        monitor.poll()
+        self.assertEqual(self.branch(), 'gallery')
+        self.post.assert_not_called()
+
+    def test_monitor_does_not_sweep_unregistered_history_or_touch_matching_checkout(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        binding.TurnMonitor().poll()
+        self.assertEqual(self.branch(), 'current')
+        self.db.execute("UPDATE workspaces SET branch='gallery'")
+        monitor.poll()
+        self.api.http_get.assert_not_called()
+        self.assertFalse(list(self.registry.iterdir()))
+
+    def test_first_switch_requires_original_worktree_reflog_even_after_commit(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        admin = Path(binding.git(self.path, 'rev-parse', '--absolute-git-dir'))
+        (admin / 'logs/HEAD').write_text('unrelated')
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.post.assert_not_called()
+
+    def test_first_switch_refuses_new_files_even_if_git_has_identical_bytes(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        new = self.old_bundle()
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.assertTrue(new.exists())
+        self.assertFalse(list(self.registry.iterdir()))
+
+    def test_first_switch_refuses_unpreserved_old_file(self):
+        monitor = self.fresh_monitor()
+        note = self.path / 'old-note'
+        note.write_text('unique')
+        self.switch_turn()
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.assertEqual(note.read_text(), 'unique')
+
+    def test_first_switch_refuses_file_changed_during_recheck(self):
+        monitor = self.fresh_monitor()
+        bundle = self.old_bundle()
+        self.switch_turn()
+        original = binding.unchanged_files
+        def change(*args):
+            result = original(*args)
+            bundle.write_text('newer work')
+            return result
+        with patch.object(binding, 'unchanged_files', side_effect=change):
+            monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.assertEqual(bundle.read_text(), 'newer work')
+
+    def test_first_switch_waits_for_short_archive_lock_before_proof(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        with (self.custody / (WID + '.lock')).open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            monitor.poll()
+            self.assertEqual(self.branch(), 'current')
+            self.api.http_get.assert_not_called()
+        monitor.poll()
+        self.assertEqual(self.branch(), 'gallery')
+        self.assertFalse(monitor.contended)
+        self.post.assert_not_called()
+
+    def test_monitor_skips_dropped_failed_and_non_codex_turns(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        for query in ("UPDATE execution_processes SET dropped=1",
+                      "UPDATE execution_processes SET dropped=0,status='failed'",
+                      "UPDATE execution_processes SET status='completed'; UPDATE sessions SET executor='OTHER'"):
+            self.db.executescript(query)
+            monitor.pending.add(key(self.eid))
+            monitor.poll()
+            self.assertFalse(monitor.pending)
+        self.api.http_get.assert_not_called()
+        self.assertEqual(self.branch(), 'current')
+
+    def test_first_switch_with_queue_cannot_bind_or_dispatch(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        self.db.execute('INSERT INTO turn_github_sync_user_queue VALUES(?)', (key(WID),))
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.post.assert_not_called()
+
+    def test_first_switch_conflicting_owner_holds_once(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        self.db.execute("INSERT INTO workspaces(id,branch) VALUES(?,'gallery')", (key(INPUT),))
+        self.db.execute("INSERT INTO workspace_repos VALUES(?,?,'main')", (key(INPUT), key(RID)))
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.db.execute("DELETE FROM workspaces WHERE id=?", (key(INPUT),))
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.post.assert_not_called()
+
+    def test_first_switch_refuses_tracked_edits(self):
+        monitor = self.fresh_monitor()
+        self.switch_turn()
+        (self.path / 'work').write_text('work')
+        self.git(self.path, 'add', 'work')
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.assertEqual(binding.git(self.path, 'status', '--porcelain'), 'A  work')
+
+    def test_first_switch_cannot_bind_origin_target(self):
+        monitor = self.fresh_monitor()
+        self.repo['target_branch'] = 'origin/release'
+        self.db.execute("UPDATE workspace_repos SET target_branch='origin/release'")
+        self.switch_turn(branch='release')
+        monitor.poll()
+        self.assertEqual(self.branch(), 'current')
+        self.post.assert_not_called()
 
 
 class DraftAndTerminal(unittest.TestCase):

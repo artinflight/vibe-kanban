@@ -17,7 +17,11 @@ SSD = Path('/mnt/vk-storage')
 LIVE = Path.home() / 'code/vibe-dot-connector'
 UNITS = Path.home() / '.config/systemd/user'
 DATABASE = Path.home() / '.local/share/vibe-kanban-green-xdg/vibe-kanban/db.v2.sqlite'
-ADAPTER = 'b56ab7b1cc64ad39d7c9edfa76c38c5aefc24f710df78c39ad33f82fbfc6d6ff'
+CALLERS = {
+    'adapter.py': '4b630485d65206897b8ed8419a16a9151be6ed17b8b825d6b00094a30428382c',
+    'codex_selection.py': '6dfae5fa5e1673a8fc65fc4f841c14e914d95c6e35634f858ab827957e19605d',
+    'dot_followup_dispatch.py': '6485d4a055e92e14a78832dbaa66f87b1405dc3cd4804e8830495e2fb9306f97',
+}
 MODULES = ('followup_boundary.py', 'followup_binding.py', 'followup_checkout.py', 'followup_dispatch.py')
 SERVICES = ('vk-followup-observer.socket', 'vk-followup-observer@.service',
             'vk-followup-binding.service')
@@ -54,7 +58,7 @@ def payload(folder):
 
 
 def installed(paths):
-    require(sha((LIVE / 'adapter.py').read_bytes()) == ADAPTER,
+    require(all(sha((LIVE / name).read_bytes()) == pin for name, pin in CALLERS.items()),
             'Adapter changed. Revalidate the dispatch and receipt contracts before installing')
     for path in paths:
         require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid()

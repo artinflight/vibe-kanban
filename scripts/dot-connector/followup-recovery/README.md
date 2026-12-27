@@ -4,9 +4,10 @@
 
 This directory owns the saved-selection CODEX follow-up overlay loaded by
 the Dot adapter. The adapter and user services live outside the Git checkout.
-The integration pin in `release.py` covers the adapter that imports
-`followup_dispatch` for `run_session_prompt` without overrides. Other launch
-modes retain their existing handlers. Keep the separate native Git observer
+The integration pins in `release.py` cover the installed adapter,
+`codex_selection` and `dot_followup_dispatch`. They use the shared
+`followup_checkout` and `followup_boundary` modules. The original
+`followup_dispatch` module remains available to existing callers. Keep the separate native Git observer
 change in the next backend build. The server embeds `scripts/preservation/turn_git.py`
 through Rust `include_str!`. Replacing that file on disk cannot update a
 running writer.
@@ -28,28 +29,108 @@ cannot be made atomic with launch from outside the server.
   bare shell with the correct parent, service, database, foreground group,
   PTY master, descriptors and no children. Other users of the path hold.
 * An ordinary message does not grant handoff, reset, cleanup, publication or
-  checkpoint rights. In the three known historical capture failure cases,
+  checkpoint rights. In the known historical capture failure cases,
   require matching native execution, session, repo inventory, timely before
   and after HEAD records and locally present commit objects. Check stopped
   writer groups and matching API/DB observation states even for retained input.
-  Keep failed observations and original inputs unchanged. Pending, unrecognised
-  or unverifiable evidence holds. No original observation is synthesized.
-* Only a verified HEAD mismatch can request the local branch verifier. It
-  checks sole native ownership, the exact successful turn and switch interval,
-  clean registered worktree and backlink, both tips and competing owners.
-  A same-tip switch also requires the worktree checkout reflog. It uses
-  exclusive custody and a conditional single-field transaction. No branch is
-  created, reset, checked out, deleted or force-moved. Recheck shared custody,
-  native preparation, saved selection and queues before reserving.
-* The branch verifier watches the next completed turn only for sessions that
-  already proved a move. A first switch in another chat needs a normal Dot
-  preflight before the native UI benefits from that correction. Unsupported
-  changes or a disputed owner require review. A held request never launches.
+  Keep failed observations and original inputs unchanged. An interrupted
+  terminal capture needs the independent proof below. In-flight, unrecognised
+  and unverifiable records still hold. Never synthesize an observation.
+* Only an actual HEAD mismatch can request a branch correction. Require an
+  idle, active, single-repository CODEX workspace, unique ownership, exact
+  native turn and switch interval, matching before and after commits, Git
+  registration, backlink, no queue, and exclusive archive custody. Every
+  in-place switch needs the exact checkout reflog entry, even after a commit.
+  The conditional transaction changes just the recorded branch. No checkout,
+  file movement, ref edit, cleanup, message or provider launch is involved.
+* Keep [the Vibe branch guidance](workspace-branch.md) in Green's shared
+  agent instructions, scoped to the managed workspace. Use a separate worktree
+  for promotion or a different branch. Check for an existing copy and preserve
+  unrelated instructions when updating. Previously loaded chats may retain
+  earlier guidance.
+* The existing verifier follows new execution IDs from its startup cursor.
+  It checks once a second and waits up to two minutes after success for the
+  repository and observation records. A first switch needs a direct checkout.
+  Normal matching checkouts need no API request, custody lock or write.
+  Prior registrations remain monitored, including verified linked checkouts.
+  No historical sweep runs on install. An unregistered turn already underway
+  at startup, a switch while the verifier is down, or a send racing completion
+  may still need another check through the normal connector.
+* Require a clean index and no tracked edits. A direct checkout may contain
+  unchanged regular untracked files that predate the turn, are absent from
+  the old commit and have exact existing Git blobs. Recheck names, file
+  identities and bytes, with an upper bound of 128 files and 32 MiB. Links,
+  new files, unknown content and competing owners still hold. Never hide,
+  stage or move files to satisfy this check. A held change needs review.
 * `vk-followup-observer.socket` activates a same-user reader. Its only inputs
   are an ID and the expected terminal flag. It derives paths from Green,
   includes physical alias destinations and returns digests. Dot retains its
   read-only system namespace. Only the verifier needs the private database
   directory for the conditional update. Both use the existing archive locks.
+
+## Interrupted turns and historical evidence
+
+The deployed connector applies a read-only test for ordinary input. A terminal
+execution and a completed Git observation are separate facts. The native job,
+its report, the original ledger and any pending user work stay intact. A local
+continuation finding makes no claim about history capture, publication, remote
+coverage, backup completeness, handoff, checkout changes or cleanup.
+
+* Require the actual latest native owner and exact predecessor. A failed or
+  killed predecessor is eligible only for ordinary input. Branch correction
+  still requires a successful owner. Genuine user queues, capacity, approvals,
+  pause, native binding and writer checks remain in force.
+* For missing legacy session fields, interrupted terminal records or a capture
+  beyond five seconds, match the historical execution to its own session and
+  workspace, the original admitted commit and the retained blocked ledger.
+  Check every repository and all accumulated commit objects. A present session
+  field must match. In-flight observations and missing native endpoints hold.
+* Reject overlapping writers. Require the immediate successor’s native start
+  commit to corroborate each terminal commit. When there is no successor the
+  registered checkout must match the captured endpoint. A late final capture
+  also requires the matching worktree reflog before completion. Never use the
+  current checkout to fill in an absent endpoint.
+* The returned per-turn disposition is
+  `originals_retained_observation_unproven`. Re-evaluate on each admission.
+  A retained receipt is audit evidence only. Never feed it back as authority
+  or use it to mark historical checkpoints successful.
+
+### Carried obligations and ordinary input
+
+The writer copies earlier obligations into each new admission. A retained
+`unverifiable` flag can fail completion again even when both native heads
+were recorded. A workspace rename can leave the original path on the
+obligation. The publication inventory may be empty when policy denied
+publication. Bind the actual observation inventory to the admitted request.
+
+* For a failed original-history capture, require the session-bound blocked
+  report and private retained ledger to agree on inventories, sources and
+  obligations. Check both native heads against the accumulated commits and
+  any reported terminal source against its exact native head. Require the
+  successor or registered-head proof above even for a fast capture.
+* A pending interrupted successor may inherit the flag only from a matching
+  preceding obligation and native endpoint. Check both turns independently.
+* Keep the normal timely native proof for linked worktrees. For a late capture
+  after a rename, require an absent old directory, the same workspace and
+  repository, a matching prior observed request and terminal ledger at that
+  location, and every original and native commit locally. Never follow an
+  old path to discover an owner. An occupied location or ambiguous evidence
+  holds. The normal checkout and queue checks still apply.
+* The connector reads these records on each send. No repair flag is stored.
+  Historical warnings, publication blocks and the original ledger survive.
+
+For an update limited to `followup_boundary.py`, compare `LEDGER` with the
+active Green preservation policy, test the installed caller against a clean
+candidate and check for unresolved submits. At an idle boundary use the
+fingerprinted installer and verify the backup. Fresh one-shot processes
+load the new module. The Dot tunnel runs a persistent Python adapter which
+can cache an earlier import. Verify its process lifetime. If needed, refresh
+only the idle standalone Dot client as described below. Keep Green, history,
+the binding service and the watcher running.
+Do not manually tick the watcher, repeat a prompt or change its config. Confirm
+one fresh batch, one attempt, native execution ID, original session, exact
+prompt and saved executor digest through the watcher and independent Vibe
+readback. A successful readiness check does not establish delivery.
 
 ## Native Send and archive path maintenance
 
@@ -141,6 +222,14 @@ systemctl --user restart vk-followup-binding.service
 systemctl --user restart vibe-dot-connector.service
 systemctl --user is-active vk-followup-binding.service vk-followup-observer.socket vibe-dot-connector.service
 ```
+
+For a binding-only update where the plan changes just `followup_binding.py`,
+verify the adapter, unchanged wire protocol, empty socket backlog, and idle
+receipts. Restart only `vk-followup-binding.service` and verify its new
+invocation and ready cursor. No unit reload or adapter restart is needed.
+Check the original Dot and Vibe invocation IDs and do a read-only checkout
+proof with no real submission. No implicit authorization to synchronize
+remote Git refs or send a test prompt is included.
 
 The binding service must remain enabled. A service restart here applies to
 the connector and its independent verifier only. Verify the running Vibe PID

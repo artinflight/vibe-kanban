@@ -485,6 +485,68 @@ else: sys.exit(1)
         self.assertEqual(self.engine.checkpoint(self.request)['state'], 'verified')
         self.assertFalse(self.prfile.exists())
 
+    def linked_request(self, name='turn-a'):
+        self.config['repositories'].clear()
+        self.leaf = self.root / 'chat' / 'repo'
+        self.leaf.parent.mkdir()
+        git(self.repo, 'worktree', 'add', '-qb', 'feature-a', str(self.leaf))
+        return dict(self.request, workspace='linked', session='session', turn=name,
+                    observation_source=dict(id='repo', path=str(self.repo)),
+                    repositories=[dict(id='repo', path=str(self.leaf))])
+
+    def move_link(self, branch):
+        old = self.root / 'original'
+        git(self.repo, 'worktree', 'move', str(self.leaf), str(old))
+        destination = self.root / branch
+        git(self.repo, 'worktree', 'add', '-qb', branch, str(destination))
+        self.leaf.symlink_to(destination)
+        (destination / 'src/main.txt').write_text('saved during turn')
+        git(destination, 'commit', '-qam', 'saved')
+        return git(destination, 'rev-parse', 'HEAD')
+
+    def test_capture_retains_both_heads_across_alias_switch_save_and_next_turn(self):
+        request = self.linked_request()
+        self.assertIn('no approved', self.engine.begin(request)['reason'])
+        saved = self.move_link('feature-b')
+        self.assertTrue(self.engine.observe_finished(request)['observation_complete'])
+        path = self.engine.state_path(request)
+        original = path.read_bytes()
+        data = m.read_json(path)
+        self.assertEqual(set(data['obligations']['repo']['commits']), {self.base, saved})
+        self.assertEqual(data['observation_inventory'][0]['path'], str(self.leaf))
+        self.assertEqual(data['terminal_inventory'][0]['path'], str(self.leaf.resolve()))
+        self.assertTrue(self.engine.checkpoint(request)['publication_pending'])
+        next_request = dict(request, turn='turn-b')
+        self.assertIn('no approved', self.engine.begin(next_request)['reason'])
+        self.assertTrue(self.engine.observe_finished(next_request)['observation_complete'])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.prfile.exists())
+
+    def test_legacy_obligation_carried_forward_without_acknowledging_previous_failure(self):
+        request = self.linked_request()
+        self.engine.begin({k: v for k, v in request.items() if k != 'observation_source'})
+        saved = self.move_link('feature-b')
+        path = self.engine.state_path(request)
+        original = path.read_bytes()
+        new = dict(request, turn='next')
+        next_record = self.engine.begin(new)
+        self.assertEqual(set(next_record['obligations']['repo']['commits']), {self.base, saved})
+        self.assertTrue(self.engine.observe_finished(new)['observation_complete'])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(m.read_json(path).get('observation_complete'))
+
+    def test_foreign_checkout_or_changed_source_is_not_a_capture(self):
+        request = self.linked_request()
+        self.engine.begin(request)
+        self.move_link('feature-b')
+        with self.assertRaises(m.Blocked):
+            self.engine.observe_finished(dict(request, observation_source=dict(id='repo', path=str(self.remote))))
+        self.leaf.unlink()
+        self.leaf.symlink_to(self.repo)
+        with self.assertRaises(m.Blocked):
+            self.engine.observe_finished(request)
+        self.assertFalse(m.read_json(self.engine.state_path(request)).get('observation_complete'))
+
     def test_observation_ack_requires_all_originals_persisted(self):
         self.changed()
         git(self.repo, 'add', '.')

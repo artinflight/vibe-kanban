@@ -1503,3 +1503,76 @@ async fn interactive_admission_retains_historical_uncertainty_without_publicatio
         assert_eq!(report["code"], "ownership_changed");
     }
 }
+
+/// The archive timer keeps the physical parent, while the running writer uses
+/// a directory alias. A normal send loads its workspace before preparation.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn preparation_keeps_the_physical_owner_across_repeated_followups() {
+    use std::os::unix::fs::symlink;
+    let mut fixture = ObservationFixture::with_publication_policy(false, false).await;
+    fixture.container.automatic_sync_override = Some(true);
+    let pool = &fixture.container.db.pool;
+    ExecutionProcess::update_completion(
+        pool,
+        fixture.execution,
+        ExecutionProcessStatus::Completed,
+        Some(0),
+    )
+    .await
+    .unwrap();
+    let physical = fixture.workspace_root.canonicalize().unwrap();
+    Workspace::update_container_ref(pool, fixture.workspace, physical.to_str().unwrap())
+        .await
+        .unwrap();
+    let serving = fixture._root.path().join("serving");
+    symlink(physical.parent().unwrap(), &serving).unwrap();
+    let desired = serving.join(physical.file_name().unwrap());
+    let ctx = ExecutionProcess::load_context(pool, fixture.execution)
+        .await
+        .unwrap();
+    let action = ctx.execution_process.executor_action().unwrap();
+    for _ in 0..2 {
+        let prepared = fixture
+            .container
+            .migrate_workspace_if_needed(&ctx.workspace, &ctx.repos, &physical, &desired)
+            .await
+            .unwrap();
+        assert_eq!(prepared, physical);
+        fixture
+            .container
+            .pre_route_git_readiness(&ctx.workspace, &ctx.session, Uuid::new_v4(), action)
+            .await
+            .unwrap();
+    }
+    // A different root or a redirected workspace leaf is not a parent alias.
+    let other = fixture
+        ._root
+        .path()
+        .join("other")
+        .join(physical.file_name().unwrap());
+    std::fs::create_dir_all(&other).unwrap();
+    let redirected = fixture
+        ._root
+        .path()
+        .join("redirected")
+        .join(physical.file_name().unwrap());
+    std::fs::create_dir_all(redirected.parent().unwrap()).unwrap();
+    symlink(&physical, &redirected).unwrap();
+    for path in [&other, &redirected] {
+        assert!(
+            fixture
+                .container
+                .migrate_workspace_if_needed(&ctx.workspace, &ctx.repos, &physical, path)
+                .await
+                .is_err()
+        );
+    }
+    let current = Workspace::find_by_id(pool, fixture.workspace)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.container_ref, ctx.workspace.container_ref);
+    assert_eq!(current.branch, ctx.workspace.branch);
+    assert!(fixture.container.child_store.read().await.is_empty());
+}

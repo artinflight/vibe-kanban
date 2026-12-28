@@ -312,7 +312,81 @@ def verify_history(record, report, paths, states):
                           and Path(r['path']) in paths[r['id']] for r in sources), MISSING)
 
 
-def corroborate(db, workspace, execution, session, start, finish, states, paths, request, originals, report):
+OVERLAP = ('Overlapping historical turns lack a shared Git boundary. '
+           'Review their sessions, original commits and immediate successor')
+
+
+def capture_groups(db, key):
+    """Include every execution, even dropped, unobserved and non-agent writers."""
+    from followup_binding import when
+    rows = db.execute("""
+        SELECT e.id,e.created_at,e.started_at,e.completed_at,max(r.updated_at)
+        FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        LEFT JOIN execution_process_repo_states r ON r.execution_process_id=e.id
+        WHERE s.workspace_id=? GROUP BY e.id
+        ORDER BY julianday(e.created_at),e.rowid LIMIT 4097
+    """, (key,)).fetchall()
+    check.require(len(rows) <= 4096, OVERLAP)
+    group = []
+    end = 0
+    for execution, created, started, finished, captured in rows:
+        check.require(created and started and finished, OVERLAP)
+        start = when(created)
+        check.require(start <= when(started) <= when(finished), OVERLAP)
+        if start > end:
+            if len(group) > 1:
+                yield group, execution
+            group = []
+        group.append(execution)
+        end = max(end, when(finished), when(captured or finished))
+    if len(group) > 1:
+        yield group, None
+
+
+def verify_overlaps(db, key, eligible, outcomes, repos):
+    """Prove local retention for closed legacy intervals, never writer exclusivity."""
+    from followup_binding import git
+    turns = {uuid.UUID(t['execution']).bytes: t for t in outcomes}
+    pending = {e for e, t in turns.items() if t['witness'] == 'overlap_pending'}
+    if not pending:
+        return
+    for group, successor in capture_groups(db, key):
+        if pending.isdisjoint(group):
+            continue
+        # Every peer and the first later admission must have independently
+        # passed the full legacy ledger, identity and native endpoint checks.
+        cohort = [*group, successor]
+        check.require(all(e in eligible for e in cohort)
+                      and len({turns[e]['session'] for e in cohort}) == 1, OVERLAP)
+        first = turns[group[0]]
+        following = turns[successor]
+        check.require(all(turns[e]['heads'] == first['heads'] for e in group)
+                      and any(turns[e]['capture_delay'] <= 5 for e in group), OVERLAP)
+        # Re-read only the successor's obligations and bind them to the
+        # exact ledger verified above. Avoid retaining all historical ledgers.
+        record, digest = read_ledger(str(uuid.UUID(bytes=key)), following['execution'])
+        check.require(digest == following['ledger_sha256'], OVERLAP)
+        for rid, (before, after) in first['heads'].items():
+            admitted = following['heads'][rid][0]
+            check.require(before == after and after in record['obligations'][rid]['commits'], OVERLAP)
+            if after != admitted:
+                # A later fast-forward is evidence only for timely, identical
+                # captures. A late capture always needs the exact next head.
+                check.require(all(turns[e]['capture_delay'] <= 5 for e in group)
+                              and all(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', h)
+                                      for h in (after, admitted)), OVERLAP)
+                try:
+                    git(repos[rid][0], 'merge-base', '--is-ancestor', after, admitted)
+                except (OSError, subprocess.SubprocessError):
+                    raise check.Hold(OVERLAP) from None
+        for e in group:
+            turns[e].update(witness='shared_terminal_heads', successor=following['execution'])
+        pending.difference_update(group)
+    check.require(not pending, OVERLAP)
+
+
+def corroborate(db, workspace, execution, session, start, finish, states, paths,
+                request, originals, report, eligible):
     """Separate proof for historical uncertainty, never a replacement observation."""
     from followup_binding import when, git
     wid = workspace['id']
@@ -342,8 +416,8 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
     if 'observation_inventory' in record:
         check.require(inventory_matches(record['observation_inventory'], paths), MISSING)
 
-    # Verify this execution was the sole writer through capture. A successor
-    # must be the immediate next turn, not a later matching commit.
+    # The normal proof needs a sole writer and the immediate successor.
+    # Defer overlaps until all retained ledgers have been verified.
     captured = max(when(r[3]) for r in states)
     check.require(start <= finish <= captured <= time.time(), MISSING)
     others = db.execute("""SELECT e.id,e.created_at,e.completed_at,e.dropped,e.run_reason
@@ -353,9 +427,9 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
                         ORDER BY julianday(e.created_at),e.rowid""",
                         (uuid.UUID(wid).bytes, execution, datetime.fromtimestamp(start, timezone.utc).isoformat()))
     successor = next(iter(others), None)
-    if successor:
-        check.require(when(successor[1]) > captured and not successor[3]
-                      and successor[4] == 'codingagent', MISSING)
+    overlap = successor is not None and when(successor[1]) <= captured
+    if successor and not overlap:
+        check.require(not successor[3] and successor[4] == 'codingagent', MISSING)
         next_states = db.execute("""SELECT repo_id,before_head_commit,created_at
                                   FROM execution_process_repo_states WHERE execution_process_id=?""",
                                  (successor[0],)).fetchall()
@@ -398,8 +472,17 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
                 reflog = git(path, 'reflog', '-1', '--date=unix', '--format=%H %gD', 'HEAD')
                 match = re.fullmatch(re.escape(after) + r' HEAD@\{(\d+)\}', reflog)
                 check.require(match and int(match[1]) <= finish, MISSING)
+    if (legacy and report.get('reason') == INVENTORY and not anchors
+            and record.get('repositories') == [] and 'session' not in report
+            and 'observation_inventory' not in record
+            and inventory_matches(report.get('repositories', []), paths)):
+        eligible.add(execution)
+    witness = 'next_start' if successor else 'registered_head'
+    if overlap:
+        check.require(execution in eligible, OVERLAP)
+        witness = 'overlap_pending'
     return dict(ledger_sha256=digest, legacy_session=legacy, prior_evidence=anchors,
-                witness='next_start' if successor else 'registered_head',
+                witness=witness,
                 successor=str(uuid.UUID(bytes=successor[0])) if successor else None)
 
 
@@ -415,6 +498,7 @@ def retained_originals(db, workspace, failures):
              for rid, (_, name) in repos.items()}
     originals = {rid: set() for rid in repos}
     outcomes = []
+    eligible = set()
     for execution in failures:
         eid = str(uuid.UUID(bytes=execution))
         row = db.execute("""SELECT j.request,j.observation_report,e.completed_at,e.session_id,
@@ -459,12 +543,13 @@ def retained_originals(db, workspace, failures):
         if (row[4] != 'completed' or 'session' not in request or lag > 5
                 or report.get('reason') == HISTORY):
             proof = corroborate(db, workspace, execution, session, when(row[6]), finish,
-                                states, paths, request, originals, report)
+                                states, paths, request, originals, report, eligible)
         outcomes.append(dict(execution=eid, session=session, terminal=row[4], observation=row[7],
                              publication=row[8], capture_delay=lag,
                              disposition='originals_retained_observation_unproven',
                              heads={str(uuid.UUID(bytes=r[0])): [r[1], r[2]] for r in states}, **proof))
 
+    verify_overlaps(db, key, eligible, outcomes, repos)
     for rid, commits in originals.items():
         check.require(commits and all(re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', c) for c in commits),
                       MISSING)

@@ -632,6 +632,128 @@ class ExistingChat(unittest.TestCase):
             self.send()
         self.post.assert_not_called()
 
+    def overlap(self, *, lag=1, advance=False):
+        """One legacy turn, a short failed attempt, and an independent successor."""
+        original = self.history('completed', successor=False, lag=lag)
+        tip = binding.git(self.path, 'rev-parse', 'HEAD')
+        following = tip
+        if advance:
+            self.git(self.path, 'commit', '--allow-empty', '-m', 'between turns')
+            following = binding.git(self.path, 'rev-parse', 'HEAD')
+        held = json.loads(original.read_text())
+        request, report = map(json.loads, self.db.execute(
+            'SELECT request, observation_report FROM turn_github_sync').fetchone())
+
+        def stamp(offset):
+            return datetime.fromtimestamp(1700000000 + offset, timezone.utc).isoformat()
+
+        peer, successor = str(uuid.uuid4()), str(uuid.uuid4())
+        for eid, start, finish, head in [(EID, 0, 60, tip), (peer, 63 if lag > 5 else 20,
+                                                            80 if lag > 5 else 30, tip),
+                                         (successor, 100, 120, following)]:
+            if eid != EID:
+                self.db.execute("""INSERT INTO execution_processes
+                                   VALUES(?,?,'completed',0,0,?,?,'codingagent',?)""",
+                                (key(eid), key(SID), stamp(finish), stamp(start), stamp(start)))
+                self.db.execute("""INSERT INTO execution_process_repo_states
+                                   VALUES(?,?,?,?,?,?)""", (key(eid), key(RID), head, head,
+                                                           stamp(finish + 1), stamp(start)))
+                self.db.execute("""INSERT INTO turn_github_sync
+                                   SELECT workspace_id,?,writer_group,observation_state,?,?,
+                                          state,?,? FROM turn_github_sync WHERE execution_process_id=?""",
+                                (key(eid), json.dumps(dict(request, turn=eid)), stamp(start),
+                                 json.dumps(dict(report, turn=eid)),
+                                 json.dumps(dict(held, turn=eid)), key(EID)))
+            record = dict(held, turn=eid, repositories=[],
+                          obligations={RID: dict(path=str(self.path), commits=sorted({tip, head}))})
+            path = original.with_name(eid + '.json')
+            path.write_text(json.dumps(record))
+            path.chmod(0o600)
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=? WHERE execution_process_id=?',
+                        (tip, key(EID)))
+        if lag <= 5:
+            self.db.execute("UPDATE execution_processes SET status='failed',exit_code=1 WHERE id=?", (key(peer),))
+        self.eid = successor
+        return peer, successor
+
+    def test_shared_terminal_heads_survive_a_later_fast_forward(self):
+        peer, successor = self.overlap(advance=True)
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        result = boundary.retained_originals(self.db, workspace, list(map(key, (peer, EID, successor))))
+        self.assertFalse(result['observation_repaired'])
+        self.assertEqual([(t['witness'], t['successor']) for t in result['turns'][:2]],
+                         [('shared_terminal_heads', successor)] * 2)
+        self.assertEqual(len(result['local_commits'][RID]), 2)
+        self.send()
+        self.send()
+        self.post.assert_called_once()
+        self.assertEqual(self.db.execute('SELECT state FROM turn_github_sync_incoming').fetchone(), ('received',))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM turn_github_sync WHERE observation_state='failed'").fetchone(), (3,))
+
+    def test_delayed_capture_crossing_same_session_start_has_exact_next_head(self):
+        self.overlap(lag=7)
+        self.send()
+        self.post.assert_called_once()
+
+    def test_late_overlap_cannot_infer_a_changed_next_head(self):
+        self.overlap(lag=7, advance=True)
+        # The second turn already rejects its mismatched immediate successor.
+        with self.assertRaisesRegex(check.Hold, boundary.MISSING):
+            self.send()
+        self.post.assert_not_called()
+
+    def test_overlap_requires_full_same_session_legacy_group(self):
+        peer, successor = self.overlap()
+        other = key(str(uuid.uuid4()))
+        self.db.execute("INSERT INTO sessions VALUES(?,?,'CODEX')", (other, key(WID)))
+        prior = binding.git(self.path, 'rev-parse', 'prior')
+        for sql, params in [
+            ('UPDATE execution_processes SET session_id=? WHERE id=?', (other, key(peer))),
+            ("UPDATE execution_processes SET dropped=1 WHERE id=?", (key(peer),)),
+            ("UPDATE execution_processes SET status='running',completed_at=NULL WHERE id=?", (key(peer),)),
+            ("UPDATE execution_processes SET run_reason='setupscript' WHERE id=?", (key(peer),)),
+            ("UPDATE execution_process_repo_states SET after_head_commit=? WHERE execution_process_id=?",
+             (prior, key(peer))),
+            ("UPDATE turn_github_sync SET observation_state='observed' WHERE execution_process_id=?", (key(peer),)),
+            ("DELETE FROM turn_github_sync WHERE execution_process_id=?", (key(successor),)),
+            ("UPDATE turn_github_sync SET observation_state='observed' WHERE execution_process_id=?", (key(successor),)),
+            ("UPDATE turn_github_sync SET observation_report=NULL WHERE execution_process_id=?", (key(peer),)),
+        ]:
+            with self.subTest(sql=sql):
+                self.db.execute('SAVEPOINT change')
+                try:
+                    self.db.execute(sql, params)
+                    with self.assertRaises(check.Hold):
+                        self.send()
+                finally:
+                    self.db.execute('ROLLBACK TO change')
+                    self.db.execute('RELEASE change')
+        self.post.assert_not_called()
+
+    def test_overlap_requires_successor_to_retain_the_shared_tip(self):
+        _, successor = self.overlap(advance=True)
+        path = boundary.LEDGER / WID / (successor + '.json')
+        record = json.loads(path.read_text())
+        record['obligations'][RID]['commits'] = [binding.git(self.path, 'rev-parse', 'HEAD')]
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(check.Hold, 'Overlapping'):
+            self.send()
+        self.post.assert_not_called()
+
+    def test_overlap_rejects_known_but_rewound_successor_commit(self):
+        _, successor = self.overlap()
+        tip = binding.git(self.path, 'rev-parse', 'HEAD')
+        prior = binding.git(self.path, 'rev-parse', 'prior')
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=? WHERE execution_process_id=?',
+                        (prior, key(successor)))
+        path = boundary.LEDGER / WID / (successor + '.json')
+        record = json.loads(path.read_text())
+        record['obligations'][RID]['commits'] = [prior, tip]
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(check.Hold, 'Overlapping'):
+            self.send()
+        self.post.assert_not_called()
+
     def test_late_capture_cannot_use_an_overlapping_or_mismatched_successor(self):
         self.history()
         self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=? WHERE execution_process_id!=?',

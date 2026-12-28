@@ -85,7 +85,8 @@ coverage, backup completeness, handoff, checkout changes or cleanup.
   workspace, the original admitted commit and the retained blocked ledger.
   Check every repository and all accumulated commit objects. A present session
   field must match. In-flight observations and missing native endpoints hold.
-* Reject overlapping writers. Require the immediate successor’s native start
+* Reject overlapping writers except for the closed legacy case below.
+  Require the immediate successor’s native start
   commit to corroborate each terminal commit. When there is no successor the
   registered checkout must match the captured endpoint. A late final capture
   also requires the matching worktree reflog before completion. Never use the
@@ -94,6 +95,28 @@ coverage, backup completeness, handoff, checkout changes or cleanup.
   `originals_retained_observation_unproven`. Re-evaluate on each admission.
   A retained receipt is audit evidence only. Never feed it back as authority
   or use it to mark historical checkpoints successful.
+
+### Closed legacy overlaps
+
+A failed legacy inventory observation can have an empty publication inventory
+and a complete admitted repository list. Old executions sometimes overlapped
+within one session. A delayed terminal capture can also cross the next start.
+For ordinary input, inspect the entire connected interval through the last
+capture, including other sessions, dropped turns and scripts.
+
+Every member and the immediate following turn must independently pass the
+legacy inventory, terminal status, session, native endpoint and retained
+ledger checks. Require one session, a closed interval, at least one timely
+capture, and identical unchanged heads in every repository throughout the
+group. The next ledger must retain the common head. A different successor
+start is admissible only if every capture was timely and Git proves that
+the new start descends from the retained head. A late capture requires an
+exact match. All original objects still have to exist locally.
+
+The per-turn witness `shared_terminal_heads` establishes local retention only.
+It grants no permission to change branches or publish. Keep the current
+owner, queues, saved profile, child jobs and writer fences intact. A missing
+witness calls for inspecting the historical records, never replaying inputs.
 
 ### Carried obligations and ordinary input
 

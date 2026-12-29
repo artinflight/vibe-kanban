@@ -72,6 +72,20 @@ pub async fn github_sync_status(
                     "pr": r["receipt"]["pr"]["url"]})).collect::<Vec<_>>())})
         })
         .collect::<Vec<_>>();
+    // Preserve the original incoming request. No task completion, Git receipt
+    // or retry authorization is implied by this diagnostic.
+    let failures = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, uuid::Uuid, String)>(
+        "SELECT execution_id,session_id,input_id,recorded_at FROM pre_worker_failures
+         WHERE workspace_id=? ORDER BY rowid DESC LIMIT 64",
+    )
+    .bind(workspace.id)
+    .fetch_all(&deployment.db().pool)
+    .await?;
+    let failures: Vec<_> = failures.into_iter().map(|(execution,session,input,at)| {
+        serde_json::json!({"execution_id":execution,"session_id":session,"input_id":input,
+            "recorded_at":at,"reason":"failed_before_worker_start",
+            "message":"Agent did not start. Original request retained for review. No automatic retry."})
+    }).collect();
     let pending_inputs =
         services::services::queued_message::QueuedMessageService::pending_incoming(
             &deployment.db().pool,
@@ -85,7 +99,7 @@ pub async fn github_sync_status(
         )
         .await?;
     Ok(ResponseJson(ApiResponse::success(
-        serde_json::json!({"checkpoints": statuses, "pending_input_ids": pending_inputs,
+        serde_json::json!({"checkpoints": statuses, "pre_worker_failures": failures, "pending_input_ids": pending_inputs,
             "pending_queue_session_ids": pending_queues}),
     )))
 }

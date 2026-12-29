@@ -613,10 +613,20 @@ pub trait ContainerService: Send + Sync {
             .await;
     }
 
+    /// Only a concrete backend with access to the complete registry can attest absence.
+    async fn worker_absence_verified(&self, _execution: Uuid, _session: Uuid) -> bool {
+        false
+    }
+
     /// Cleanup executions marked as running in the db, call at startup
     async fn cleanup_orphan_executions(&self) -> Result<(), ContainerError> {
         let running_processes = ExecutionProcess::find_running(&self.db().pool).await?;
         for process in running_processes {
+            if process.run_reason == ExecutionProcessRunReason::CodingAgent
+                && super::pre_worker::at_startup(self, process.id).await?
+            {
+                continue;
+            }
             tracing::info!(
                 "Found orphaned execution process {} for session {}",
                 process.id,

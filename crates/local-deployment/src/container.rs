@@ -701,6 +701,7 @@ impl LocalContainerService {
     }
 
     async fn poll_pending_work(&self, shutdown: CancellationToken, period: Duration) {
+        let mut next_reconciliation = Instant::now();
         let mut interval = tokio::time::interval(period);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -708,6 +709,12 @@ impl LocalContainerService {
                 biased;
                 _ = shutdown.cancelled() => break,
                 _ = interval.tick() => {}
+            }
+            if Instant::now() >= next_reconciliation {
+                next_reconciliation = Instant::now() + Duration::from_secs(60);
+                if let Err(error) = services::services::pre_worker::poll(self).await {
+                    tracing::warn!(%error, "Pre-worker verification unavailable; no replay");
+                }
             }
             if self.automatic_sync_enabled() {
                 // Keep the existing bounded checkpoint and its admission lock.
@@ -2345,6 +2352,33 @@ impl ContainerService for LocalContainerService {
         PathBuf::from(workspace.container_ref.clone().unwrap_or_default())
     }
 
+    async fn worker_absence_verified(&self, execution: Uuid, session: Uuid) -> bool {
+        use executors::executors::codex::client::AppServerClient;
+        services::services::admission::is_held()
+            && !self.queued_message_service.has_queued(session)
+            && !self.queued_message_service.held(session)
+            && !self.child_store.read().await.contains_key(&execution)
+            && !self
+                .transient_unit_store
+                .read()
+                .await
+                .contains_key(&execution)
+            && !self
+                .cancellation_tokens
+                .read()
+                .await
+                .contains_key(&execution)
+            && !self
+                .exit_monitor_handles
+                .read()
+                .await
+                .contains_key(&execution)
+            && !self.db_stream_handles.read().await.contains_key(&execution)
+            && !self.msg_stores.read().await.contains_key(&execution)
+            && AppServerClient::registered_executions()
+                .is_ok_and(|active| !active.contains(&execution))
+    }
+
     async fn steering_target(&self, execution_id: Uuid) -> Option<(String, String)> {
         executors::executors::codex::client::AppServerClient::steering_target(execution_id).await
     }
@@ -3561,6 +3595,10 @@ fn success_exit_status() -> std::process::ExitStatus {
 #[cfg(test)]
 #[path = "github_sync_tests.rs"]
 mod github_sync_tests;
+
+#[cfg(test)]
+#[path = "pre_worker_tests.rs"]
+mod pre_worker_tests;
 
 #[cfg(test)]
 mod tests {

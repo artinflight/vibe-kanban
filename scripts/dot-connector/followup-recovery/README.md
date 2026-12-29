@@ -339,3 +339,34 @@ Restore the exact old modules and unit definitions together, reload only
 these services, and reconcile any uncertain receipt. Keep current chats,
 branch records, original obligations, drafts, receipt DB and registry.
 Never transplant old workspace state from the rollback directory.
+
+## Interrupted follow-up before worker launch
+
+The server must include migration 20261229095500 and the corresponding
+admission checks. The connector alone cannot establish worker absence.
+Use an approved deployment with a migration-compatible fallback. Do not run
+the SQL independently. The running backend is the only authority for its
+child handles, native registry and admission lock.
+
+Startup checks interrupted ordinary follow-ups before generic cleanup.
+The existing pending-work poller checks again once per minute. No timeout
+qualifies a launch. Every worker must first commit a coding turn under the
+same admission lock. A missing turn, empty runtime registries, complete
+original Git starts, a single matching retained input and absence of other
+ownership evidence are all required. A transaction records the failure and
+closes only that running row. A late turn insert is fenced. No retry, Git
+completion, reset, ownership change or queue consumption is authorized.
+
+Inspect the workspace github-sync response for pre_worker_failures. Match
+the execution, session and input ID. Expect failed status with no exit code,
+the original received input and draft, no new coding turn and unchanged
+repository states. The receipt describes the admission, never task success.
+Review current intent before a new send. A missing or ambiguous match
+requires operator review. Preserve all holds and do not replay the input.
+
+For ordinary input only, verify the server receipt against the same database
+and the previous successful turn on the same session. Require every starting
+commit to match its prior end and retain the usual writer and ownership checks.
+The receipt cannot authorize branch repair, handoff or publication. Qualify
+the paired connector before release and recheck a real idle conversation
+without submitting old messages.

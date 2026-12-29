@@ -150,7 +150,46 @@ def terminal(status, code):
             or (status == 'killed' and (code is None or code != 0)))
 
 
-def owner_rows(db, wid, sid, previous, *, ordinary=False):
+def pre_worker_anchor(db, key, latest, receipts):
+    """Only ordinary input may use the immediately preceding real Git owner."""
+    from followup_binding import when
+    hold = 'Launch has no verified worker receipt or matching prior Git capture. Review the retained input'
+    execution, session = latest[:2]
+    receipt = db.execute("""
+        SELECT f.input_id,f.recorded_at FROM pre_worker_failures f
+        JOIN execution_processes e ON e.id=f.execution_id
+        WHERE f.execution_id=? AND f.workspace_id=? AND f.session_id=? AND f.started_at=e.started_at
+          AND e.created_at=f.started_at AND e.dropped=0 AND e.run_reason='codingagent'
+          AND NOT EXISTS(SELECT 1 FROM coding_agent_turns WHERE execution_process_id=e.id)
+          AND NOT EXISTS(SELECT 1 FROM turn_github_sync WHERE execution_process_id=e.id)
+          AND NOT EXISTS(SELECT 1 FROM execution_process_logs WHERE execution_id=e.id)
+    """, (execution, key, session)).fetchone()
+    check.require(receipt and any(
+        r.get('execution_id') == str(uuid.UUID(bytes=execution))
+        and r.get('session_id') == str(uuid.UUID(bytes=session))
+        and r.get('input_id') == str(uuid.UUID(bytes=receipt[0]))
+        and r.get('recorded_at') == receipt[1] and r.get('reason') == 'failed_before_worker_start'
+        for r in receipts), hold)
+    anchor = db.execute("""
+        SELECT e.id,e.session_id,e.status,e.exit_code,e.dropped,e.completed_at,e.started_at,e.run_reason
+        FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        WHERE s.workspace_id=? ORDER BY e.created_at DESC,e.rowid DESC LIMIT 1 OFFSET 1
+    """, (key,)).fetchone()
+    check.require(anchor and anchor[1] == session and anchor[2:5] == ('completed', 0, 0)
+                  and anchor[7] == 'codingagent' and when(anchor[5]) < when(latest[6])
+                  <= when(latest[5]), hold)
+    repos = {r[0] for r in db.execute('SELECT repo_id FROM workspace_repos WHERE workspace_id=?', (key,))}
+    def heads(eid):
+        return {rid: (before, after) for rid, before, after in db.execute(
+            'SELECT repo_id,before_head_commit,after_head_commit FROM execution_process_repo_states WHERE execution_process_id=?',
+            (eid,))}
+    before, prior = heads(execution), heads(anchor[0])
+    check.require(repos and repos == before.keys() == prior.keys()
+                  and all(prior[r][1] and before[r] == (prior[r][1], None) for r in repos), hold)
+    return anchor
+
+
+def owner_rows(db, wid, sid, previous, *, ordinary=False, receipts=()):
     """A queued target can mask other states. Verify actual owners independently."""
     key = uuid.UUID(wid).bytes
     latest = db.execute("""
@@ -161,7 +200,8 @@ def owner_rows(db, wid, sid, previous, *, ordinary=False):
     """, (key,)).fetchone()
     check.require(previous and latest and latest[:2] == (
         uuid.UUID(previous).bytes, uuid.UUID(sid).bytes)
-        and terminal(latest[2], latest[3]) and not latest[4]
+        and (terminal(latest[2], latest[3])
+             or (ordinary and receipts and latest[2:4] == ('failed', None))) and not latest[4]
         and (ordinary or latest[2] == 'completed')
         and latest[5] and latest[6] and latest[7] == 'codingagent',
         'Latest completed turn does not own this checkout')
@@ -176,6 +216,8 @@ def owner_rows(db, wid, sid, previous, *, ordinary=False):
         OR EXISTS(SELECT 1 FROM provider_failover_activations WHERE workspace_id=:wid AND state!='released')
     """, {"wid": key}).fetchone()[0]
     check.require(not busy, 'Workspace has an active owner, job or queue')
+    if latest[2:4] == ('failed', None):
+        return pre_worker_anchor(db, key, latest, receipts)
     return latest
 
 
@@ -934,7 +976,8 @@ def ordinary_boundary(api, sid, wid, ids, target, custody):
     no_children(api, ids)
     with closing(sqlite3.connect(check.DATABASE.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
         db.execute('BEGIN')
-        latest = owner_rows(db, wid, sid, target['predecessor_execution_id'], ordinary=True)
+        latest = owner_rows(db, wid, sid, target['predecessor_execution_id'], ordinary=True,
+                            receipts=custody.get('pre_worker_failures', ()))
         key = uuid.UUID(wid).bytes
         check.require(db.execute('SELECT branch,container_ref FROM workspaces WHERE id=?', (key,)).fetchone()
                       == (workspace['branch'], workspace['container_ref']), 'Workspace binding changed')

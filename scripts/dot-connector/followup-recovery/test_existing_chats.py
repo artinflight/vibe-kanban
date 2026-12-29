@@ -400,7 +400,7 @@ class ExistingChat(unittest.TestCase):
         self.git(self.path, 'hash-object', '-w', '--no-filters', str(file))
         return file
 
-    def history(self, status='killed', *, legacy=True, successor=True, lag=7):
+    def history(self, status='killed', *, legacy=True, successor=True, lag=7, epoch=1700000000):
         self.fresh_monitor()
         root = self.pool.parent / 'ledger'
         (root / WID).mkdir(mode=0o700, parents=True)
@@ -411,7 +411,7 @@ class ExistingChat(unittest.TestCase):
         # Only modify disposable native records. The real switch, objects and
         # checkout still go through the normal Git and receipt readers.
         def moment(seconds):
-            return datetime.fromtimestamp(1700000000 + seconds, timezone.utc).isoformat()
+            return datetime.fromtimestamp(epoch + seconds, timezone.utc).isoformat()
         self.db.execute("""UPDATE execution_processes SET created_at=?,started_at=?,completed_at=?,
                            status=?,exit_code=?""", (moment(0), moment(0), moment(60), status,
                                                     {'killed': None, 'completed': 0, 'failed': 1}[status]))
@@ -549,8 +549,8 @@ class ExistingChat(unittest.TestCase):
             self.send()
         self.post.assert_called_once()
 
-    def refused_attempt(self):
-        previous = self.history('completed', legacy=False, successor=False, lag=1)
+    def refused_attempt(self, epoch=1700000000):
+        previous = self.history('completed', legacy=False, successor=False, lag=1, epoch=epoch)
         record = json.loads(previous.read_text())
         head = binding.git(self.path, 'rev-parse', 'HEAD')
         record['obligations'][RID]['commits'] = [head]
@@ -569,7 +569,7 @@ class ExistingChat(unittest.TestCase):
                             executor_config=dict(executor='CODEX', model_id='saved'), prompt='fixture')))
         refusal, replacement = str(uuid.uuid4()), str(uuid.uuid4())
         for eid, offset, dropped in [(refusal, 100, 1), (replacement, 120, 0)]:
-            start, end, captured = [datetime.fromtimestamp(1700000000 + offset + delta,
+            start, end, captured = [datetime.fromtimestamp(epoch + offset + delta,
                 timezone.utc).isoformat() for delta in (0, 2, 3)]
             self.db.execute("""INSERT INTO execution_processes VALUES
                 (?,?,?,?,?,?,?,'codingagent',?,?)""", (key(eid), key(SID),
@@ -594,6 +594,125 @@ class ExistingChat(unittest.TestCase):
         paths = {RID: (self.path, self.serving / self.workspace.name / 'repo')}
         pin, _, _ = boundary.nonstart_evidence(self.db, workspace, key(refusal), paths)
         return key(refusal), key(replacement), pin, file
+
+    def interrupted_interval(self, *, delayed=False):
+        # Place the synthetic interval after the real worktree's first reflog entry.
+        epoch = int(time.time()) + 2
+        gap, successor, _, file = self.refused_attempt(epoch)
+        patch.object(boundary.time, 'time', return_value=epoch + 150).start()
+        head = binding.git(self.path, 'rev-parse', 'HEAD')
+        self.db.executescript("""
+            ALTER TABLE turn_github_sync_incoming ADD COLUMN session_id;
+            ALTER TABLE turn_github_sync_incoming ADD COLUMN data;
+            CREATE TABLE execution_stop_requests(request_id,execution_id,session_id,workspace_id,
+                expected_created_at,created_at,status);
+            CREATE TABLE execution_stop_claims(request_id,execution_id);
+            UPDATE execution_processes SET dropped=0,executor_action=(
+                SELECT executor_action FROM execution_processes WHERE status='failed');
+            UPDATE coding_agent_turns SET prompt='fixture';
+        """)
+        self.db.execute("""UPDATE turn_github_sync_incoming SET session_id=?,data=?""",
+                        (key(SID), json.dumps(dict(kind='follow_up', payload=dict(prompt='fixture')))))
+        self.db.execute("""INSERT INTO execution_stop_requests SELECT 1,id,session_id,?,
+            created_at,started_at,'unknown' FROM execution_processes WHERE id=?""", (key(WID), gap))
+        self.db.execute("INSERT INTO execution_stop_claims VALUES(1,?)", (gap,))
+        self.db.execute("UPDATE execution_process_repo_states SET before_head_commit=?", (head,))
+        record = json.loads(file.read_bytes())
+        for execution in (key(EID), successor):
+            turn = str(uuid.UUID(bytes=execution))
+            neighbor = dict(record, turn=turn, observation_complete=True,
+                            terminal_inventory=record['observation_inventory'],
+                            terminal_sources=[dict(id=RID, path=str(self.path), head=head, branch='current')])
+            path = file.with_name(turn + '.json')
+            path.write_text(json.dumps(neighbor))
+            path.chmod(0o600)
+            self.db.execute("""UPDATE turn_github_sync SET observation_state='observed',
+                observation_report=? WHERE execution_process_id=?""", (json.dumps(neighbor), execution))
+        if delayed:
+            record['reason'] = boundary.RETAINED
+            file.write_text(json.dumps(record))
+            self.db.execute("UPDATE execution_processes SET status='completed' WHERE id=?", (gap,))
+            self.db.execute("""UPDATE turn_github_sync SET writer_group=4000000002,state='blocked',
+                report=? WHERE execution_process_id=?""", (json.dumps(record), gap))
+            self.db.execute("""UPDATE execution_process_repo_states SET after_head_commit=?,
+                updated_at=(SELECT completed_at FROM execution_processes WHERE id=?)
+                WHERE execution_process_id=?""", (head, gap, gap))
+        else:
+            file.unlink()  # No begin ledger for this synthetic interrupted setup.
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        paths = {RID: (self.path, self.serving / self.workspace.name / 'repo')}
+        proof = boundary.delayed_evidence if delayed else boundary.gap_evidence
+        pin, _, _ = proof(self.db, workspace, gap, paths)
+        return gap, successor, pin, file
+
+    def test_closed_interruption_only_allows_a_new_ordinary_message(self):
+        gap, _, pin, file = self.interrupted_interval()
+        with self.assertRaisesRegex(check.Hold, 'interrupted launch'):
+            self.send()
+        with patch.object(boundary, 'REVIEWED_GAPS', {pin}):
+            self.send()
+            self.send()
+        self.post.assert_called_once()
+        self.assertFalse(file.exists())
+        self.assertEqual(self.db.execute("""SELECT writer_group,observation_state,after_head_commit
+            FROM turn_github_sync JOIN execution_process_repo_states USING(execution_process_id)
+            WHERE execution_process_id=?""", (gap,)).fetchone(), (None, 'pending', None))
+        self.assertEqual(self.db.execute("SELECT state FROM turn_github_sync_incoming").fetchall(),
+                         [('received',)])
+
+    def test_reviewed_interruption_rechecks_all_live_evidence(self):
+        gap, successor, pin, file = self.interrupted_interval()
+        backup = sqlite3.connect(':memory:')
+        self.addCleanup(backup.close)
+        self.db.backup(backup)
+        with patch.object(boundary, 'REVIEWED_GAPS', {pin}):
+            for sql, args in (
+                ("UPDATE turn_github_sync SET writer_group=4000001 WHERE execution_process_id=?", (gap,)),
+                ("INSERT INTO execution_process_logs VALUES(?)", (gap,)),
+                ("UPDATE coding_agent_turns SET summary='delivered' WHERE execution_process_id=?", (gap,)),
+                ("DELETE FROM execution_stop_claims", ()),
+                ("UPDATE turn_github_sync_incoming SET state='handled'", ()),
+                ("UPDATE execution_process_repo_states SET after_head_commit=before_head_commit WHERE execution_process_id=?", (gap,)),
+                ("UPDATE execution_process_repo_states SET before_head_commit='changed' WHERE execution_process_id=?", (successor,)),
+                ("UPDATE execution_processes SET started_at=created_at, status='running' WHERE id=?", (successor,)),
+                ("UPDATE execution_processes SET executor_action=json_set(executor_action,'$.typ.session_id','new') WHERE id=?", (successor,)),
+                ("INSERT INTO turn_github_sync_user_queue VALUES(?)", (key(WID),)),
+            ):
+                with self.subTest(sql=sql):
+                    self.db.execute("BEGIN")
+                    self.db.execute(sql, args)
+                    self.db.commit()
+                    with self.assertRaises(check.Hold):
+                        self.send()
+                    # The dispatch reads a separate connection. Restore only the test fixture.
+                    backup.backup(self.db)
+            self.post.assert_not_called()
+
+    def test_changed_reflog_and_new_path_user_block_a_reviewed_interval(self):
+        _, _, pin, _ = self.interrupted_interval()
+        with patch.object(boundary, 'REVIEWED_GAPS', {pin}):
+            with patch.object(boundary, 'host_users', side_effect=check.Hold('active writer')):
+                with self.assertRaisesRegex(check.Hold, 'active writer'):
+                    self.send()
+            actual = binding.git
+            def changed(path, *args, **kwargs):
+                if args[0] == 'reflog' and args[-1] == 'HEAD':
+                    return ''
+                return actual(path, *args, **kwargs)
+            with patch.object(binding, 'git', side_effect=changed):
+                with self.assertRaises(check.Hold):
+                    self.send()
+        self.post.assert_not_called()
+
+    def test_delayed_bound_capture_needs_specific_review(self):
+        gap, _, pin, _ = self.interrupted_interval(delayed=True)
+        with self.assertRaises(check.Hold):
+            self.send()
+        with patch.object(boundary, 'REVIEWED_GAPS', {pin}):
+            self.send()
+        self.post.assert_called_once()
+        self.assertEqual(self.db.execute('SELECT exit_code FROM execution_processes WHERE id=?',
+                                         (gap,)).fetchone(), (None,))
 
     def test_only_the_reviewed_nonstart_can_continue_after_real_completion(self):
         refused, replacement, pin, file = self.refused_attempt()

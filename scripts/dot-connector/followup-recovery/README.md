@@ -370,3 +370,32 @@ commit to match its prior end and retain the usual writer and ownership checks.
 The receipt cannot authorize branch repair, handoff or publication. Qualify
 the paired connector before release and recheck a real idle conversation
 without submitting old messages.
+
+## Interrupted launches with a later real turn
+
+A coding turn can exist before the writer group is bound. The initial
+Git capture can survive even when there is no exit code or final capture.
+A missing group, unknown stop receipt or matching current HEAD proves
+neither delivery nor failure to deliver. Never replay a retained input.
+
+For ordinary messages only, the connector rechecks individually reviewed
+intervals. The surrounding native turns must have completed on the same
+thread with real writer groups and independent terminal observations.
+The previous end, interrupted start and following start must agree.
+Check the full inventory, every carried commit object, both local reflogs
+and the registered branch. Require an idle host snapshot even when the
+provider reports no conflicting jobs. An active writer, new queue item,
+different owner or changed record stops the send.
+
+For a launch without a bound writer, the reviewed evidence includes the
+stop claim, retained inputs, absence of worker output, original admission
+and the exact ledger state, including absence during interrupted setup.
+For a delayed capture from a bound writer, require both recorded endpoints
+and the blocked ledger. The review does not assert successful execution.
+No evidence is created or repaired. Publication, handoff, reset, cleanup
+and branch changes retain their own restrictions.
+
+A new interval needs independent review. Do not add a fingerprint to get
+past a refusal. If an original object is unavailable, verify the exact
+object and ancestry against a trusted source before restoring local Git
+retention. Never substitute an equivalent patch or a newer commit.

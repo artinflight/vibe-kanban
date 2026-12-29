@@ -59,7 +59,7 @@ export function quotaObservation(view, now = Date.now()) {
   };
 }
 
-async function readObservation() {
+export async function readObservation() {
   const response = await fetch(monitor, {
     redirect: "error",
     signal: AbortSignal.timeout(2_000),
@@ -89,6 +89,12 @@ export async function serveScheduleUsage(req, res) {
   if (req.method !== "GET") {
     res.writeHead(405, { Allow: "GET" });
     res.end(JSON.stringify({ error: "Method not allowed" }));
+    return;
+  }
+  // Once the background worker owns usage launches, older tabs must stop
+  // receiving dispatchable samples. A refresh transfers their pending rows.
+  if (process.env.VK_USAGE_SCHEDULE_DB && req.headers["x-vk-scheduler"] !== "1") {
+    res.end(JSON.stringify({ observation: null }));
     return;
   }
   const observation = await readObservation().catch(() => null);

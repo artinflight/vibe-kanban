@@ -14,6 +14,8 @@ import { dispatchWorkspaceLinkRefresh } from '@/shared/lib/workspaceLinkRefresh'
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import {
   claimBrowserSchedule,
+  transferUsageSchedules,
+  reconcileUsageSchedule,
   finishBrowserSchedule,
   readBrowserSchedule,
   removeBrowserSchedule,
@@ -30,7 +32,7 @@ const ScheduleContext = createContext<{
 } | null>(null);
 
 const needsAttention = (entry: ScheduleEntry) =>
-  ['due', 'started', 'review', 'dispatching'].includes(entry.status);
+  ['due', 'started', 'review', 'dispatching', 'syncing'].includes(entry.status);
 
 export function useTaskScheduling() {
   return useContext(ScheduleContext);
@@ -58,21 +60,19 @@ export function ScheduleProvider({
   const [browserEntries, setBrowserEntries] = useState<ScheduleEntry[]>([]);
   const [browserError, setBrowserError] = useState('');
   const runningRef = useRef(false);
-  const pendingUsageSchedule = browserEntries.some(
-    (entry) => entry.status === 'pending' && entry.usageThreshold != null
+  const [syncError, setSyncError] = useState('');
+  const hasUsageWork = browserEntries.some(
+    (entry) =>
+      entry.usageThreshold != null &&
+      (['pending', 'syncing'].includes(entry.status) ||
+        (entry.background && entry.status === 'dispatching'))
   );
   const usage = useQuery({
     queryKey: ['browser-schedule-usage'],
     queryFn: readBrowserUsage,
-    enabled:
-      isLoaded &&
-      (pendingUsageSchedule ||
-        dialog?.request?.executor_config.executor === 'CODEX'),
+    enabled: isLoaded && dialog?.request?.executor_config.executor === 'CODEX',
     retry: false,
-    refetchInterval: pendingUsageSchedule ? 10_000 : false,
-    refetchIntervalInBackground: true,
   });
-  const observation = usage.data?.observation;
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -82,6 +82,7 @@ export function ScheduleProvider({
           [
             ...readBrowserSchedule(storageKey),
             ...readBrowserSchedule(quotaStorageKey),
+            ...readBrowserSchedule(quotaStorageKey + ':background'),
           ].sort((first, second) => first.dueAt - second.dueAt)
         );
         setBrowserError('');
@@ -95,6 +96,72 @@ export function ScheduleProvider({
   }, [isLoaded, storageKey, quotaStorageKey]);
 
   useEffect(() => {
+    if (!isLoaded || !hasUsageWork || !navigator.locks) return;
+    let stopped = false;
+    let running = false;
+    const sync = async () => {
+      if (running || stopped) return;
+      running = true;
+      let failed = false;
+      try {
+        await transferUsageSchedules(quotaStorageKey);
+        for (const row of readBrowserSchedule(
+          quotaStorageKey + ':background'
+        )) {
+          if (stopped) return;
+          if (!['pending', 'syncing', 'dispatching'].includes(row.status))
+            continue;
+          try {
+            const entry = await reconcileUsageSchedule(quotaStorageKey, row.id);
+            if (!entry) continue;
+            void queryClient.invalidateQueries({
+              queryKey: workspaceSummaryKeys.all,
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ['taskWorkspaces'],
+            });
+            if (entry.issue)
+              dispatchWorkspaceLinkRefresh({
+                projectId: entry.issue.projectId,
+              });
+            void notify({
+              id: entry.id,
+              title:
+                entry.status === 'started'
+                  ? 'Workspace created'
+                  : 'Check scheduled workspace',
+              body: entry.title,
+              deeplinkPath: entry.workspaceId
+                ? '/workspaces/' + entry.workspaceId
+                : undefined,
+            });
+          } catch {
+            failed = true;
+          }
+        }
+      } catch {
+        failed = true;
+      } finally {
+        running = false;
+        if (!stopped)
+          setSyncError(
+            failed
+              ? 'Background status unavailable. Vibe will check again.'
+              : ''
+          );
+      }
+    };
+    void sync();
+    const timer = window.setInterval(sync, 10_000);
+    window.addEventListener('online', sync);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener('online', sync);
+    };
+  }, [isLoaded, hasUsageWork, quotaStorageKey, queryClient, notify]);
+
+  useEffect(() => {
     if (!isLoaded || !navigator.locks) return;
     let stopped = false;
     const tick = async () => {
@@ -102,13 +169,10 @@ export function ScheduleProvider({
       runningRef.current = true;
       try {
         while (!stopped) {
-          const entry =
-            (await claimBrowserSchedule(storageKey, navigator.onLine)) ??
-            (await claimBrowserSchedule(
-              quotaStorageKey,
-              navigator.onLine,
-              observation
-            ));
+          const entry = await claimBrowserSchedule(
+            storageKey,
+            navigator.onLine
+          );
           if (!entry) break;
           if (entry.kind === 'reminder') {
             void notify({
@@ -154,7 +218,7 @@ export function ScheduleProvider({
           }
 
           await finishBrowserSchedule(
-            entry.usageThreshold == null ? storageKey : quotaStorageKey,
+            storageKey,
             entry.id,
             started,
             workspaceId
@@ -183,7 +247,12 @@ export function ScheduleProvider({
       }
     };
 
-    if (!browserEntries.some((entry) => entry.status === 'pending')) return;
+    if (
+      !browserEntries.some(
+        (entry) => entry.status === 'pending' && entry.usageThreshold == null
+      )
+    )
+      return;
     void tick();
     const timer = window.setInterval(tick, 1_000);
     window.addEventListener('online', tick);
@@ -194,15 +263,7 @@ export function ScheduleProvider({
       window.removeEventListener('online', tick);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [
-    browserEntries,
-    isLoaded,
-    storageKey,
-    quotaStorageKey,
-    queryClient,
-    notify,
-    observation,
-  ]);
+  }, [browserEntries, isLoaded, storageKey, queryClient, notify]);
 
   const save = async (input: ScheduleInput) => {
     const reading =
@@ -214,6 +275,17 @@ export function ScheduleProvider({
       input,
       reading
     );
+    if (input.usageThreshold != null) {
+      // The browser already owns the immutable saved request. A lost reply
+      // leaves it syncing, never offer a second submission with edited settings.
+      try {
+        await reconcileUsageSchedule(quotaStorageKey, input.id);
+      } catch {
+        setSyncError(
+          'Background confirmation unavailable. Vibe will check again.'
+        );
+      }
+    }
   };
 
   return (
@@ -233,15 +305,28 @@ export function ScheduleProvider({
           draft={dialog}
           entries={browserEntries}
           usageEnabled={usage.data != null}
-          storageError={browserError}
+          storageError={browserError || (hasUsageWork ? syncError : '')}
           save={save}
-          remove={(entry) =>
-            removeBrowserSchedule(
-              entry.usageThreshold == null ? storageKey : quotaStorageKey,
-              entry.id,
-              entry.status === 'pending'
-            )
-          }
+          remove={async (entry) => {
+            if (entry.background) {
+              if (entry.status === 'pending' || entry.status === 'syncing') {
+                await reconcileUsageSchedule(quotaStorageKey, entry.id, true);
+              } else {
+                await removeBrowserSchedule(
+                  quotaStorageKey + ':background',
+                  entry.id,
+                  false,
+                  quotaStorageKey
+                );
+              }
+            } else {
+              await removeBrowserSchedule(
+                entry.usageThreshold == null ? storageKey : quotaStorageKey,
+                entry.id,
+                entry.status === 'pending'
+              );
+            }
+          }}
           openTarget={(entry) => {
             setDialog(undefined);
             if (entry.workspaceId) navigation.goToWorkspace(entry.workspaceId);

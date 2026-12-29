@@ -67,13 +67,13 @@ export function ScheduleDialog({
   const [threshold, setThreshold] = useState('');
   const [title, setTitle] = useState(draft?.title ?? '');
   const [finished, setFinished] = useState(false);
+  const [id] = useState(() => crypto.randomUUID());
   const awaitingConfirmation = entries.some(
     (entry) => entry.id === id && entry.status === 'syncing'
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [permission, setPermission] = useState(browserNotificationPermission);
-  const [id] = useState(() => crypto.randomUUID());
   const selectedRequest = draft?.request;
   const config = selectedRequest?.executor_config;
   const canUseThreshold = usageEnabled && config?.executor === 'CODEX';

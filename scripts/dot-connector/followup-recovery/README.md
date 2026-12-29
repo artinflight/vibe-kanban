@@ -114,6 +114,30 @@ obligation remains empty and unverified. Never fill it from a later head.
 The reviewed dispatch wrapper adds the WakeWatch flag only for its exact
 scheduled session. Ordinary connector calls must carry no such marker.
 
+## Reviewed capacity refusal before spawn
+
+The December 29 refusal created a Git admission before the final capacity
+check. The execution was dropped without a child. The service journal showed
+eight occupied slots and no new executor start until a slot opened. The
+release source excludes session reset while earlier observations are pending.
+The next execution in that session used the same action. No end-of-turn
+capture exists for the refused attempt.
+
+For ordinary input only, require the reviewed evidence digest, adjacent
+native executions and their repository identities, identical action and
+thread, original ledger, retained commits and unchanged handoff head.
+A missing group, a duplicate prompt or a dropped row alone is insufficient.
+Require the real replacement to complete successfully and pass its own Git
+checks. Every bound writer must still be quiescent. Other unbound records,
+intervening work and any change to the reviewed evidence stop delivery.
+Do not mint a new digest to clear a hold.
+
+The connector makes no change to the observation, ledger, queue, worktree
+or session. Never synthesize a terminal HEAD for a refusal. The earlier Git
+hold still applies to reset, publication, branch changes and handoff.
+The live server embeds the observer and executor. Only a later authorized
+backend release can activate the compiled move and resume handling.
+
 ## Interrupted turns and historical evidence
 
 The deployed connector applies a read-only test for ordinary input. A terminal

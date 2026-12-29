@@ -522,6 +522,101 @@ class ExistingChat(unittest.TestCase):
             self.send()
         self.post.assert_called_once()
 
+    def refused_attempt(self):
+        previous = self.history('completed', legacy=False, successor=False, lag=1)
+        record = json.loads(previous.read_text())
+        head = binding.git(self.path, 'rev-parse', 'HEAD')
+        record['obligations'][RID]['commits'] = [head]
+        previous.write_text(json.dumps(record))
+        self.db.executescript("""
+            ALTER TABLE execution_processes ADD COLUMN executor_action;
+            ALTER TABLE turn_github_sync ADD COLUMN attempts DEFAULT 0;
+            ALTER TABLE turn_github_sync ADD COLUMN updated_at;
+            ALTER TABLE coding_agent_turns ADD COLUMN id;
+            ALTER TABLE coding_agent_turns ADD COLUMN prompt;
+            ALTER TABLE coding_agent_turns ADD COLUMN agent_session_id;
+            ALTER TABLE coding_agent_turns ADD COLUMN agent_message_id;
+            CREATE TABLE execution_process_logs(execution_id);
+        """)
+        action = json.dumps(dict(typ=dict(type='CodingAgentFollowUpRequest', session_id='thread',
+                            executor_config=dict(executor='CODEX', model_id='saved'), prompt='fixture')))
+        refusal, replacement = str(uuid.uuid4()), str(uuid.uuid4())
+        for eid, offset, dropped in [(refusal, 100, 1), (replacement, 120, 0)]:
+            start, end, captured = [datetime.fromtimestamp(1700000000 + offset + delta,
+                timezone.utc).isoformat() for delta in (0, 2, 3)]
+            self.db.execute("""INSERT INTO execution_processes VALUES
+                (?,?,?,?,?,?,?,'codingagent',?,?)""", (key(eid), key(SID),
+                'failed' if dropped else 'completed', None if dropped else 0, dropped, end,
+                start, start, action))
+            self.db.execute("INSERT INTO coding_agent_turns(execution_process_id,id,prompt) VALUES(?,?,'fixture')",
+                            (key(eid), key(str(uuid.uuid4()))))
+            self.db.execute("INSERT INTO execution_process_repo_states VALUES(?,?,?,?,?,?)",
+                            (key(eid), key(RID), head, None if dropped else head,
+                             start if dropped else captured, start))
+            self.db.execute("""INSERT INTO turn_github_sync SELECT workspace_id,?,?,?,
+                json_set(request,'$.turn',?),?,'waiting',CASE WHEN ? THEN NULL ELSE
+                json_set(observation_report,'$.turn',?) END,NULL,0,?
+                FROM turn_github_sync WHERE execution_process_id=?""",
+                (key(eid), None if dropped else 4000000001, 'pending' if dropped else 'failed',
+                 eid, start, dropped, eid, start, key(EID)))
+        file = previous.with_name(refusal + '.json')
+        file.write_text(json.dumps(dict(record, turn=refusal, reason='capture blocked')))
+        file.chmod(0o600)
+        self.eid = replacement
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        paths = {RID: (self.path, self.serving / self.workspace.name / 'repo')}
+        pin, _, _ = boundary.nonstart_evidence(self.db, workspace, key(refusal), paths)
+        return key(refusal), key(replacement), pin, file
+
+    def test_only_the_reviewed_nonstart_can_continue_after_real_completion(self):
+        refused, replacement, pin, file = self.refused_attempt()
+        saved = file.read_bytes()
+        with self.assertRaises(check.Hold):
+            self.send()
+        self.post.assert_not_called()
+        with patch.object(boundary, 'REVIEWED_NONSTARTS', {pin}):
+            self.send()
+            self.send()
+        self.post.assert_called_once()
+        self.assertEqual(file.read_bytes(), saved)
+        self.assertEqual(self.db.execute("""SELECT writer_group,observation_state,
+            observation_report,after_head_commit FROM turn_github_sync
+            JOIN execution_process_repo_states USING(execution_process_id)
+            WHERE execution_process_id=?""", (refused,)).fetchone(), (None, 'pending', None, None))
+
+    def test_nonstart_fails_closed_on_writer_delivery_or_capture_changes(self):
+        refused, replacement, pin, file = self.refused_attempt()
+        with patch.object(boundary, 'REVIEWED_NONSTARTS', {pin}):
+            for sql, params in [
+                ("UPDATE execution_processes SET status='running',completed_at=NULL WHERE id=?", (replacement,)),
+                ("UPDATE execution_processes SET executor_action='{}' WHERE id=?", (replacement,)),
+                ("UPDATE execution_processes SET dropped=0 WHERE id=?", (refused,)),
+                ("UPDATE execution_processes SET exit_code=1 WHERE id=?", (refused,)),
+                ("UPDATE coding_agent_turns SET summary='started' WHERE execution_process_id=?", (refused,)),
+                ("INSERT INTO execution_process_logs VALUES(?)", (refused,)),
+                ("UPDATE turn_github_sync SET writer_group=7 WHERE execution_process_id=?", (refused,)),
+                ("UPDATE turn_github_sync SET writer_group=NULL WHERE execution_process_id=?", (replacement,)),
+                ("UPDATE turn_github_sync SET writer_group=? WHERE execution_process_id=?", (os.getpgrp(), key(EID))),
+                ("UPDATE execution_process_repo_states SET after_head_commit=NULL WHERE execution_process_id=?", (replacement,)),
+                ("UPDATE execution_process_repo_states SET before_head_commit='other' WHERE execution_process_id=?", (replacement,)),
+                ("UPDATE turn_github_sync SET observation_state='pending' WHERE execution_process_id=?", (replacement,)),
+                ("INSERT INTO execution_processes SELECT ?,session_id,status,exit_code,1,completed_at,"
+                 "started_at,run_reason,created_at,executor_action FROM execution_processes WHERE id=?",
+                 (key(INPUT), refused)),
+            ]:
+                with self.subTest(sql=sql):
+                    self.db.execute('SAVEPOINT objection')
+                    self.db.execute(sql, params)
+                    with self.assertRaises(check.Hold):
+                        self.send()
+                    self.db.execute('ROLLBACK TO objection')
+                    self.db.execute('RELEASE objection')
+            file.write_bytes(file.read_bytes() + b' ')
+            with self.assertRaises(check.Hold):
+                self.send()
+        self.post.assert_not_called()
+        self.assertFalse(dispatch.JOURNAL.exists())
+
     def test_pending_after_termination_keeps_live_writer_and_queued_work_holds(self):
         self.history(legacy=False, successor=False, lag=1)
         self.db.execute('UPDATE turn_github_sync SET writer_group=?', (os.getpgrp(),))

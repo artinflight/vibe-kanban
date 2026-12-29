@@ -81,3 +81,31 @@ status route. Desktop and phone checks covered reminders, selected settings,
 cancellation, legacy migration, closed tabs and single dispatch. The workspace
 API was intercepted during these tests. No real agent run was requested.
 Desktop B readback verified the paired assets and subsequent reader update.
+
+## Preserve scheduler state and owner admission on the next deployment
+
+Carry both scheduler modules, the two frontend routes above and the effective
+`VK_USAGE_SCHEDULE_DB` setting into the candidate and rollback packages.
+Point both releases at the existing private queue. Inventory it read-only and
+include it in the approved current-data backup. Keep existing pending requests,
+watermarks and terminal receipts. If a dispatch is still in flight, wait for its
+outcome before stopping the serving scheduler. Leave the incumbent in place until
+the approved switch and keep a single scheduling owner. A failed cutover uses
+the current queue and never replays a claim or restores a stale copy over it.
+
+While the overnight reserve is installed, carry this setting into the
+frontend service before its next approved start:
+
+```ini
+[Service]
+Environment="VK_USAGE_SCHEDULE_ADMISSION_HELPER=/mnt/vk-storage/cu-reserve-20261229/reserve.py"
+```
+
+Keep the wrapped Codex executable and the reserve owner's existing state file
+and timer with the approved deployment. The frontend worker runs the helper's
+`admit` command before it claims a job. New workspaces have no priority
+exemption. Only an explicit allow response proceeds. A hold or failed check
+leaves the original UUID, request and usage reading unclaimed. The native
+wrapper enforces the same policy again before spawning Codex, including after
+a quota reset. Only the guard owner's release applies. Staging this code requires no live
+launches, reserve changes or service restarts.

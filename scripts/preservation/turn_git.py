@@ -6,6 +6,7 @@ Subprocess output is never included in errors (Git/scanners may print secrets).
 """
 import argparse
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -102,7 +103,7 @@ def sanitized_env():
     # Git subprocesses and the scanner must see the same original objects.
     clean = {k: v for k, v in os.environ.items()
              if not k.startswith(('GIT_', 'GITLEAKS_'))}
-    clean.update(GIT_TERMINAL_PROMPT='0', GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE='/dev/null',
+    clean.update(GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE='/dev/null',
                  GIT_LITERAL_PATHSPECS='1')
     return clean
 
@@ -507,6 +508,77 @@ class Engine:
                     admission_validated=True, inventory_version=INVENTORY_VERSION,
                     admitted_inventory=record['admitted_inventory'], provider_started=False)
 
+    def relocated_capture(self, request, record, previous=None):
+        """Rebind only a proven physical move in the new local observation.
+
+        The stored workspace branch survives a folder rename. Require both
+        directions of the Git registration, all original objects, and an
+        absent old folder. Never move or amend an earlier receipt.
+        """
+        sources = request.get('observation_sources')
+        prior = record['obligations']
+        if not sources or not prior or not request.get('session'):
+            return {}
+        invalid = 'workspace move needs matching Git registration and retained originals'
+        items = request['repositories']
+        by_id = {r['id']: r for r in sources}
+        require(len(items) == len(sources) == len(by_id)
+                and set(by_id) == {r['id'] for r in items}, invalid)
+        moves = {}
+        for item in items:
+            rid = item['id']
+            if rid not in prior:
+                continue
+            source = by_id[rid]
+            leaf = Path(item['path'])
+            new = leaf.parent.resolve(strict=True) / leaf.name
+            obligation = prior[rid]
+            old = Path(obligation['path'])
+            if previous is not None:
+                if old == new or leaf.is_symlink():
+                    continue
+                # Alias transitions have a separate, session-bound protocol.
+                if old.parent.parent != new.parent.parent:
+                    continue
+            elif rid not in record.get('relocated_capture', {}):
+                continue
+            else:
+                old = Path(record['relocated_capture'][rid]['previous'])
+            prefix = request['workspace'][:4] + '-'
+            require(request.get('observation_branch') and new.is_absolute()
+                    and new.resolve(strict=True) == new and not leaf.parent.is_symlink()
+                    and old.name == new.name == source['name']
+                    and old.parent.parent == new.parent.parent
+                    and all(p.parent.name.startswith(prefix) for p in (old, new))
+                    and not os.path.lexists(old.parent), invalid)
+            root = Path(source['path']).resolve(strict=True)
+            common = root / '.git'
+            admin = Path(line(new, 'rev-parse', '--absolute-git-dir')).resolve(strict=True)
+            branch = 'refs/heads/' + request['observation_branch']
+            require(common.is_dir() and not common.is_symlink() and admin.parent == common / 'worktrees'
+                    and (new / '.git').is_file() and not (new / '.git').is_symlink()
+                    and not (admin / 'gitdir').is_symlink()
+                    and Path((admin / 'gitdir').read_text().strip()).resolve(strict=True) == new / '.git'
+                    and Path(line(new, 'rev-parse', '--path-format=absolute', '--git-common-dir')).resolve() == common
+                    and line(new, 'symbolic-ref', 'HEAD') == branch, invalid)
+            owners = [r.split(b'\0') for r in git(root, 'worktree', 'list', '--porcelain', '-z').split(b'\0\0')
+                      if b'branch ' + branch.encode() in r.split(b'\0')]
+            require(len(owners) == 1 and owners[0][0] == b'worktree ' + os.fsencode(new)
+                    and not any(v.startswith((b'locked', b'prunable')) for v in owners[0]), invalid)
+            binding = dict(id=rid, logical=str(new), common=str(common))
+            require(obligation.get('commits') and obligation.get('source_binding', binding) in
+                    (binding, dict(binding, logical=str(old))), invalid)
+            for commit in obligation['commits']:
+                require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit)
+                        and line(new, 'rev-parse', '--verify', commit + '^{commit}') == commit, invalid)
+            moves[rid] = dict(previous=str(old), current=str(new), admin=str(admin), branch=branch)
+            if previous is not None:
+                require(previous['workspace'] == request['workspace']
+                        and previous['turn'] != request['turn'], invalid)
+                obligation['previous_paths'] = sorted(set(obligation.get('previous_paths', []) + [str(old)]))
+                obligation.update(path=str(new), source_binding=binding)
+        return moves
+
     def linked_capture(self, request, record, completing=False):
         """Bind interactive, unpublished capture to the native source worktree.
 
@@ -590,6 +662,12 @@ class Engine:
         atomic_json(path, record)
         try:
             require(bool(request['repositories']), 'empty affected repository inventory')
+            # Publish a new binding only after the entire move validates.
+            candidate = copy.deepcopy(record)
+            moves = self.relocated_capture(request, candidate, previous)
+            if moves:
+                record = candidate
+                record['relocated_capture'] = moves
             capture = self.linked_capture(request, record)
             request = dict(request, repositories=canonical_inventory(request['repositories']))
             if capture:
@@ -619,6 +697,7 @@ class Engine:
                 finally:
                     atomic_json(path, record)
             require(not errors, errors[0] if errors else '')
+            require(not moves, 'workspace moved; publication requires independent review')
             for item in request['repositories']:
                 repo, policy = self.policy(item)
                 with repo_lock(repo):
@@ -976,6 +1055,11 @@ class Engine:
         record = read_json(path)
         require(record['version'] == VERSION and record['workspace'] == request['workspace'] and
                 record['turn'] == request['turn'], 'completion observation owner differs from admitted turn')
+        if record.get('relocated_capture'):
+            require(record.get('admission_failure') == 'workspace moved; publication requires independent review'
+                    and record.get('config') == digest(self.config) and not record['repositories']
+                    and self.relocated_capture(request, record) == record['relocated_capture'],
+                    'relocated observation binding changed')
         capture = self.linked_capture(request, record, completing=True)
         try:
             request = dict(request, repositories=canonical_inventory(request['repositories']))

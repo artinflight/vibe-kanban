@@ -535,6 +535,60 @@ else: sys.exit(1)
         self.assertEqual(path.read_bytes(), original)
         self.assertFalse(m.read_json(path).get('observation_complete'))
 
+    def moved_request(self):
+        request = self.linked_request()
+        old = self.root / 'link-first' / 'repo'
+        old.parent.mkdir()
+        git(self.repo, 'worktree', 'move', str(self.leaf), str(old))
+        request['repositories'][0]['path'] = str(old)
+        self.engine.begin(request)
+        self.engine.observe_finished(request)
+        prior = self.engine.state_path(request)
+        self.leaf = self.root / 'link-second' / 'repo'
+        self.leaf.parent.mkdir()
+        git(self.repo, 'worktree', 'move', str(old), str(self.leaf))
+        old.parent.rmdir()
+        return dict(request, turn='after', repositories=[dict(id='repo', path=str(self.leaf))],
+                    observation_sources=[dict(id='repo', name='repo', path=str(self.repo))],
+                    observation_branch='feature-a'), old, prior
+
+    def test_physical_rename_preserves_previous_receipt_and_blocks_publication(self):
+        request, old, prior = self.moved_request()
+        original = prior.read_bytes()
+        begin = self.engine.begin(request)
+        self.assertEqual(begin['repositories'], [])
+        self.assertIn('workspace moved', begin['admission_failure'])
+        self.assertEqual(begin['obligations']['repo']['previous_paths'], [str(old)])
+        git(self.leaf, 'commit', '--allow-empty', '-qm', 'next')
+        self.assertTrue(self.engine.observe_finished(request)['observation_complete'])
+        record = m.read_json(self.engine.state_path(request))
+        self.assertEqual(set(record['obligations']['repo']['commits']),
+                         {self.base, git(self.leaf, 'rev-parse', 'HEAD')})
+        self.assertEqual(prior.read_bytes(), original)
+        self.assertFalse(self.prfile.exists())
+        self.assertEqual(record['state'], 'blocked')
+        following = dict(request, turn='more')
+        self.engine.begin(following)
+        self.assertTrue(self.engine.observe_finished(following)['observation_complete'])
+
+    def test_physical_rename_requires_unoccupied_original_and_same_branch(self):
+        request, old, _ = self.moved_request()
+        old.parent.mkdir()
+        self.assertNotIn('relocated_capture', self.engine.begin(request))
+        old.parent.rmdir()
+        changed = dict(request, turn='wrong', observation_branch='unrelated')
+        self.assertNotIn('relocated_capture', self.engine.begin(changed))
+        correct = dict(request, turn='correct')
+        self.assertIn('relocated_capture', self.engine.begin(correct))
+        old.parent.symlink_to(self.leaf.parent)
+        with self.assertRaises(m.Blocked):
+            self.engine.observe_finished(correct)
+
+    def test_physical_rename_rejects_foreign_common_git_directory(self):
+        request, _, _ = self.moved_request()
+        request['observation_sources'][0]['path'] = str(self.remote)
+        self.assertNotIn('relocated_capture', self.engine.begin(request))
+
     def test_foreign_checkout_or_changed_source_is_not_a_capture(self):
         request = self.linked_request()
         self.engine.begin(request)

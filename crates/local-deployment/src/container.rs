@@ -511,7 +511,18 @@ impl LocalContainerService {
 
     // Kept outside publication inventory. Only interactive original capture may
     // follow the same logical checkout into another registered linked worktree.
-    fn bind_observation_source(request: &mut serde_json::Value, repos: &[Repo]) {
+    fn bind_observation_source(
+        request: &mut serde_json::Value,
+        workspace: &Workspace,
+        repos: &[Repo],
+    ) {
+        request["observation_branch"] = json!(workspace.branch);
+        request["observation_sources"] = json!(
+            repos
+                .iter()
+                .map(|repo| json!({"id": repo.id, "path": &repo.path, "name": &repo.name}))
+                .collect::<Vec<_>>()
+        );
         if let [repo] = repos {
             request["observation_source"] = json!({"id": repo.id, "path": &repo.path});
         }
@@ -865,7 +876,7 @@ impl LocalContainerService {
                     &ctx.repos,
                     false,
                 );
-                Self::bind_observation_source(&mut request, &ctx.repos);
+                Self::bind_observation_source(&mut request, &ctx.workspace, &ctx.repos);
                 self.invoke_preservation("observe-finished", request).await
             }
             Err(_) => {
@@ -2964,7 +2975,7 @@ impl ContainerService for LocalContainerService {
             )
             .await?;
             let mut capture = request;
-            Self::bind_observation_source(&mut capture, &repos);
+            Self::bind_observation_source(&mut capture, workspace, &repos);
             let report = self.invoke_preservation_helper("begin", capture).await;
             self.emit_preservation_message(execution_process.id, &report)
                 .await;

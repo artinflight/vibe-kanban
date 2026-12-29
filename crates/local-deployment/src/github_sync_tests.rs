@@ -947,7 +947,12 @@ async fn legacy_observation_gate_survives_restart_disable_and_policy_rollback_fo
         .unwrap();
         let error = fixture
             .container
-            .start_execution_inner(&ctx.workspace, &ctx.execution_process, &action)
+            .start_execution_inner(
+                &ctx.workspace,
+                &ctx.execution_process,
+                &action,
+                &mut Default::default(),
+            )
             .await
             .unwrap_err();
         assert!(error.to_string().contains("observation is unproven"));
@@ -1089,7 +1094,12 @@ async fn legacy_observation_gate_preserves_clean_admission_and_completion() {
         let (ctx, action) = fixture.new_legacy_owner().await;
         fixture
             .container
-            .start_execution_inner(&ctx.workspace, &ctx.execution_process, &action)
+            .start_execution_inner(
+                &ctx.workspace,
+                &ctx.execution_process,
+                &action,
+                &mut Default::default(),
+            )
             .await
             .unwrap();
         let handle = fixture

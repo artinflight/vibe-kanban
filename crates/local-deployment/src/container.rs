@@ -2916,6 +2916,7 @@ impl ContainerService for LocalContainerService {
         workspace: &Workspace,
         execution_process: &ExecutionProcess,
         executor_action: &ExecutorAction,
+        pending: &mut db::models::execution_process::PendingLaunch,
     ) -> Result<(), ContainerError> {
         if executor_action.base_executor().is_some() {
             let background = matches!(executor_action.typ(), ExecutorActionType::CodingAgentFollowUpRequest(request) if request.capacity.is_some());
@@ -3260,6 +3261,7 @@ impl ContainerService for LocalContainerService {
         )
         .map_err(|e| ContainerError::Other(anyhow!(e)))?;
 
+        pending.disarm();
         // Create the child and stream, add to execution tracker with timeout
         let mut spawned = tokio::time::timeout(
             Duration::from_secs(30),

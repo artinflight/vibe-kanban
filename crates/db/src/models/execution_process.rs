@@ -1,3 +1,4 @@
+mod pending_launch;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -5,6 +6,7 @@ use executors::{
     actions::{ExecutorAction, ExecutorActionType},
     profile::{ExecutorConfig, ExecutorProfileId},
 };
+pub use pending_launch::PendingLaunch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, SqlitePool, Type};

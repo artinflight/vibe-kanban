@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -256,6 +257,16 @@ def preserve_draft(api, sid, original, value):
         value['draft'] = 'check_required'
 
 
+def reject_delivery_probe(prompt):
+    """Reject diagnostic envelopes on every live target, even with an empty queue."""
+    header = ' '.join(prompt.casefold().split())
+    if re.match(r'^(?:\[verification\]|(?:dot |harmless )?(?:connector |follow[- ]up )?'
+                r'(?:delivery |transport (?:recovery )?)(?:verification|validation|check|test|probe|smoke test)'
+                r'(?: only\b|[.!:]|$))', header):
+        raise ValueError('Delivery tests require an isolated fixture. A prompt can supersede '
+                         'an armed WakeWatch reservation. No follow-up was sent.')
+
+
 def dispatch(api, args):
     if set(args) - {'session_id', 'prompt', 'request_id'}:
         raise ValueError('Unknown follow-up argument.')
@@ -274,6 +285,7 @@ def dispatch(api, args):
     if previous is not None:
         return reply(api, previous)
 
+    reject_delivery_probe(prompt)
     try:
         queue = api.http_get(f'/api/sessions/{sid}/queue')
         if not isinstance(queue, dict) or queue.get('success') is not True or not isinstance(queue.get('data'), dict):

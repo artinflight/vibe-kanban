@@ -280,12 +280,31 @@ For every frontend release preserve the live source manifest, including
 `useSessionSend.ts`, `api.ts` and `followUpDelivery.ts`. Run
 `node --experimental-strip-types --test packages/web-core/src/shared/lib/followUpDelivery.test.ts`.
 Use a paired frontend and a verified rollback per `VK_WORKFLOW.md`.
-Test the published composer after path maintenance with an empty draft
-and no active owner. Do not call editor preparation or Dot before Send.
+Test the published composer in an isolated fixture after path maintenance
+with an empty draft and no active owner. Do not call editor preparation or Dot before Send.
 Observe the browser's request sequence without suppressing its retry.
 Verify one matching completed turn, one reply and the original pending
 inputs. Repeat after the next maintenance cycle. The separate compiled
 writer changes are unnecessary for this browser release.
+
+## Delivery test isolation
+
+Use mocked dispatch and temporary receipts for diagnostics. Never select a
+working session as a test target. An empty native queue can coexist with a
+reserved production job. Even a reply with no tools can supersede the wake.
+Read existing receipts and history for real conversations. Check the original
+handoff, workspace production jobs, WakeWatch reservations, pending inputs
+and owners before interpreting idle status. Treat missing evidence as a hold.
+Keep all queued or armed sessions out of verification. For end-to-end tests
+use only a separately authorized, dedicated fixture isolated from production.
+
+Both dispatch variants reject known diagnostic headers after receipt lookup
+and before preflight, regardless of queue state. This catches historical test
+formats. Free-form text cannot establish test intent, so target isolation is
+required for every verification. Never reword a rejected test to send it.
+The release tool patches only the pinned private variant and verifies both
+input and output fingerprints. For a dispatch-only change reconnect only
+the idle standalone Dot client after checking its receipt journal.
 
 ## Rollout and verification
 
@@ -327,7 +346,7 @@ remote Git refs or send a test prompt is included.
 The binding service must remain enabled. A service restart here applies to
 the connector and its independent verifier only. Verify the running Vibe PID
 and launch time are unchanged. Confirm live history and receipt readback,
-an idle existing chat, native composer delivery and conflict refusal. Never
+native composer delivery and conflict refusal using isolated fixtures. Never
 replay a failed real request for validation. Run `release.py verify` again
 after any adapter, connector or backend rollout. A new adapter must be
 reviewed and pinned against the same behavior before release.

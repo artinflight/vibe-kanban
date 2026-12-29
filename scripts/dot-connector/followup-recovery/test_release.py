@@ -31,6 +31,17 @@ class Overlay(unittest.TestCase):
         self.assertEqual(release.installed(self.new), self.new)
         self.assertEqual((self.backup / self.file.name).read_bytes(), b'reviewed')
 
+    def test_only_pinned_dispatch_can_gain_guard_once(self):
+        source = b"    try:\n        queue = api.http_get(f'/api/sessions/{sid}/queue')"
+        expected = (b"    from followup_dispatch import reject_delivery_probe\n"
+                    b"    reject_delivery_probe(prompt)\n" + source)
+        with patch.object(release, 'DOT_ORIGINAL', release.sha(source)), \
+                patch.object(release, 'DOT_GUARDED', release.sha(expected)):
+            self.assertEqual(release.guarded_dispatch(source), expected)
+            self.assertEqual(release.guarded_dispatch(expected), expected)
+            with self.assertRaises(SystemExit):
+                release.guarded_dispatch(source + b'changed')
+
     def test_changed_adapter_and_competing_owner_hold(self):
         self.file.write_bytes(b'competing')
         with self.assertRaises(SystemExit):

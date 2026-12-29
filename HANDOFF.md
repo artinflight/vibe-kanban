@@ -1,3 +1,7 @@
+# Laptop pilot
+
+Release owner must verify the private package, writer EnvironmentFile and atomic client pins. See [activation](VK_LAPTOP_CODEX_PILOT.md). No live turn yet.
+
 # Native continuation
 
 The composer helper runs per sample. The executor and embedded Git observer

@@ -396,18 +396,36 @@ async fn dispatch_with(
         queue.hold(id);
         return Ok(None);
     }
-    // Avoid starting setup when the executor is already known to be full.
-    // start_execution performs authoritative admission again at the boundary.
-    if let Some(error) = preflight(config.executor)
+    let session = Session::find_by_id(pool, id)
+        .await?
+        .ok_or(Error::RowNotFound)?;
+    let workspace_id = session.workspace_id;
+    // Only the writer-owned exact pin selects the independent pool. Preserve
+    // the durable FIFO and all setup, ownership and final admission checks.
+    let laptop =
+        match executors::executors::codex::laptop::Pilot::for_session(pool, workspace_id, id).await
+        {
+            Ok(None) => false,
+            Ok(Some(_)) if config.executor == BaseCodingAgent::Codex => true,
+            _ => {
+                report(
+                    pool,
+                    id,
+                    "review",
+                    "Laptop session ownership or executor changed.",
+                )
+                .await?;
+                queue.hold(id);
+                return Ok(None);
+            }
+        };
+    if !laptop
+        && let Some(error) = preflight(config.executor)
         && let Some(detail) = capacity(&error)
     {
         report(pool, id, "capacity", &detail).await?;
         return Ok(None);
     }
-    let session = Session::find_by_id(pool, id)
-        .await?
-        .ok_or(Error::RowNotFound)?;
-    let workspace_id = session.workspace_id;
     let load = || async {
         Workspace::find_by_id(pool, workspace_id)
             .await?

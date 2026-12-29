@@ -144,16 +144,21 @@ impl futures::Stream for CancelOnDropStream {
     }
 }
 
-fn codex_execution_limit_error_for_action(
+async fn codex_execution_limit_error_for_action(
+    pool: &sqlx::SqlitePool,
+    workspace: Uuid,
+    session: Uuid,
     executor_action: &ExecutorAction,
 ) -> Option<ExecutorError> {
-    if matches!(
-        executor_action.base_executor(),
-        Some(BaseCodingAgent::Codex)
-    ) {
-        executors::executors::codex::codex_execution_limit_error()
-    } else {
-        None
+    use executors::executors::codex::{codex_execution_limit_error, laptop::Pilot};
+    let codex = executor_action.base_executor() == Some(BaseCodingAgent::Codex);
+    match Pilot::for_session(pool, workspace, session).await {
+        Ok(None) if codex => codex_execution_limit_error(),
+        Ok(Some(_)) if !codex => Some(ExecutorError::Io(std::io::Error::other(
+            "Laptop session requires Codex, no fallback",
+        ))),
+        Ok(_) => None, // Dedicated Laptop slot is acquired at spawn.
+        Err(error) => Some(error),
     }
 }
 
@@ -1794,7 +1799,13 @@ pub trait ContainerService: Send + Sync {
             .await
             .map_err(|e| ContainerError::Other(anyhow!(e)))?;
         if matches!(run_reason, ExecutionProcessRunReason::CodingAgent)
-            && let Some(error) = codex_execution_limit_error_for_action(executor_action)
+            && let Some(error) = codex_execution_limit_error_for_action(
+                &self.db().pool,
+                workspace.id,
+                session.id,
+                executor_action,
+            )
+            .await
         {
             return Err(ContainerError::ExecutorError(error));
         }

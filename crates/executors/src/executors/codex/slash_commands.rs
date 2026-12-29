@@ -72,6 +72,11 @@ impl Codex {
         env: &ExecutionEnv,
     ) -> Result<SpawnedChild, ExecutorError> {
         if let Some(command) = CodexSlashCommand::parse(prompt) {
+            if super::laptop::Pilot::for_job(env).await?.is_some() {
+                return Err(
+                    std::io::Error::other("Laptop pilot supports ordinary chat only").into(),
+                );
+            }
             return match command {
                 CodexSlashCommand::Goal { .. } => {
                     self.handle_app_server_slash_command(current_dir, command, session_id, env)

@@ -133,7 +133,7 @@ async fn status(
         }
     }
     Ok(Json(
-        json!({"workspaceIds":workspace_ids,"capabilities":{"maxConcurrentGoals":2,"targetedStop":true,"scheduledGoalInitialization":if first_run::enabled() {1} else {0}},"state":wire_state(&state), "foregroundActive":foreground(&deployment, &state).await?, "runningExecutionIds":running.iter().map(|p|p.id).collect::<Vec<_>>(), "executionStates":execution_states, "checkedAtMs":wall_ms()}),
+        json!({"workspaceIds":workspace_ids,"capabilities":{"maxConcurrentGoals":2,"targetedStop":true,"agentBudgetVersion":if std::env::var_os("VK_AGENT_BUDGET_HELPER").is_some() && std::env::var_os("VK_AGENT_BUDGET_POLICY").is_some() {1} else {0},"scheduledGoalInitialization":if first_run::enabled() {1} else {0}},"state":wire_state(&state), "foregroundActive":foreground(&deployment, &state).await?, "runningExecutionIds":running.iter().map(|p|p.id).collect::<Vec<_>>(), "executionStates":execution_states, "checkedAtMs":wall_ms()}),
     ))
 }
 async fn candidate(
@@ -340,6 +340,16 @@ async fn start(
         }
         // Checkpointed resumes advance the completed anchor only after checking
         // the enrolled native identity; first runs require the original anchor.
+        // Check before issuing native authority so an empty shared pool yields a
+        // clean hold. Central execution admission still reserves atomically.
+        services::services::agent_budget::check(
+            &deployment.db().pool,
+            session.id,
+            "preview",
+            Some((input.grant_id, 0, input.expires_at_ms, &input.allocation_id)),
+        )
+        .await
+        .map_err(|e| ApiError::Conflict(format!("Budget preflight: {e}")))?;
         c.issue_with_first_run(
             session.id,
             input.grant_id,
@@ -410,6 +420,23 @@ async fn renew(
         c.revoke_all("Interactive work takes priority", Some(wall_ms() + 600_000))?;
         return Err(ApiError::Conflict("Interactive work takes priority".into()));
     }
+    let next = input
+        .sequence
+        .checked_add(1)
+        .ok_or_else(|| ApiError::Conflict("Invalid lease sequence".into()))?;
+    services::services::agent_budget::check(
+        &deployment.db().pool,
+        input.session_id,
+        "renew",
+        Some((
+            input.grant_id,
+            next,
+            input.expires_at_ms,
+            &input.allocation_id,
+        )),
+    )
+    .await
+    .map_err(conflict)?;
     c.renew(
         input.session_id,
         input.grant_id,

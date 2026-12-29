@@ -77,6 +77,7 @@ impl RepoContext {
 /// Environment variables to inject into executor processes
 #[derive(Debug, Clone)]
 pub struct ExecutionEnv {
+    pub(crate) staging_paused_goal: bool,
     pub job_admission: Option<crate::workspace_admission::JobAdmission>,
     pub original_worker: Option<std::sync::Arc<dyn crate::original_worker::LaunchGuard>>,
     pub capacity: Option<crate::capacity::PreparedCapacity>,
@@ -93,6 +94,7 @@ impl ExecutionEnv {
         commit_reminder_prompt: String,
     ) -> Self {
         Self {
+            staging_paused_goal: false,
             job_admission: None,
             original_worker: None,
             capacity: None,

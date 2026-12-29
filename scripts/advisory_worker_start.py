@@ -25,6 +25,8 @@ SERVICE = 'vibe-kanban-native-review-20261015.service'
 # admission and ambiguous-dispatch recovery. Unknown binaries still hold.
 BACKEND_SHA = 'dbac2e396afcf9b9314d64af46c9e78bc6c5f93f0e7e842f743b925e79dc8754'
 WORKFLOW_SHA = '747cf2ce8811abbae359d0e993ede902e3a293ccaf8a77c24ba36e2c4a2463f5'
+# Staging's reviewed capacity-aware receipt client (89efb243f).
+CAPACITY_WORKFLOW_SHA = '3103ad99f605fed5967556f530dae9c090670333d47c10ae77184e030b2a7abc'
 BACKEND_SOURCE = '2e6b23592589e9e3462d6c3716dff7a5089e6fae'
 FLOORS = {'assessed': 0, 'routine': 1, 'workhorse': 2, 'frontier': 3}
 BUILTIN_SHA = 'e273adcf8c01f6e506f8b6ca325db12193b31c9d627d8b5cdeee20e213a35ccd'
@@ -285,9 +287,10 @@ def bind_existing_connector():
     for key, value in values.items():
         if key in os.environ and os.environ[key] != value:
             raise Blocked('existing_connector_identity_or_state_conflict')
-    os.environ.update(values)
-    if hashlib.sha256((CONNECTOR / 'issue_workflow.py').read_bytes()).hexdigest() != WORKFLOW_SHA:
+    workflow = hashlib.sha256((CONNECTOR / 'issue_workflow.py').read_bytes()).hexdigest()
+    if workflow not in (WORKFLOW_SHA, CAPACITY_WORKFLOW_SHA):
         raise Blocked('workflow_client_changed_review_contract')
+    os.environ.update(values)
 
 
 def authorize_readonly(project):

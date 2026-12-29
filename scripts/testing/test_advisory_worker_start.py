@@ -99,6 +99,18 @@ class Guards(unittest.TestCase):
         with self.assertRaises(m.Blocked):
             m.prepare(req, ev, now)
 
+    def test_staged_connector_passes_exact_binding_but_changed_bytes_fail(self):
+        from types import SimpleNamespace
+        client = (SOURCE.parent / 'dot-connector' / 'issue_workflow.py').read_bytes()
+        env = b'VK_APPROVAL_PRINCIPAL=fixture-owner\0'
+        with patch.object(m.subprocess, 'check_output', return_value='42'), \
+                patch.object(m.Path, 'stat', return_value=SimpleNamespace(st_uid=m.os.getuid())), \
+                patch.object(m.Path, 'read_bytes', side_effect=[env, client, env, client + b' ']), \
+                patch.dict(m.os.environ, {}, clear=True):
+            m.bind_existing_connector()
+            with self.assertRaisesRegex(m.Blocked, 'workflow_client_changed_review_contract'):
+                m.bind_existing_connector()
+
     def test_existing_connector_binding_does_not_copy_credentials_or_replace_identity(self):
         from types import SimpleNamespace
         env = b'VK_APPROVAL_PRINCIPAL=fixture-owner\0SECRET_TOKEN=must-not-copy\0VK_SIDECHAT_STATE=/existing/state\0'
@@ -452,13 +464,15 @@ class StagedWorkflow(unittest.TestCase):
 @unittest.skipUnless((m.CONNECTOR/'issue_workflow.py').is_file(), 'installed native workflow client not present')
 class InstalledWorkflow(StagedWorkflow):
     client = m.CONNECTOR / 'issue_workflow.py'
-    queued_status = 'launch_unknown'
-    queued_started = None
-    uncertain_status = 'launch_unknown'
 
     @classmethod
     def setUpClass(cls):
-        if m.hashlib.sha256(cls.client.read_bytes()).hexdigest() != m.WORKFLOW_SHA:
+        digest = m.hashlib.sha256(cls.client.read_bytes()).hexdigest()
+        if digest == m.WORKFLOW_SHA:
+            cls.queued_status = 'launch_unknown'
+            cls.queued_started = None
+            cls.uncertain_status = 'launch_unknown'
+        elif digest != m.CAPACITY_WORKFLOW_SHA:
             raise RuntimeError('Unexpected workflow build')
         super().setUpClass()
 

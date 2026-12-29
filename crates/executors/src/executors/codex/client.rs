@@ -209,6 +209,7 @@ pub struct AppServerClient {
     scheduled_capacity: OnceLock<crate::capacity::PreparedCapacity>,
     pub(super) graphify: OnceLock<Arc<crate::graphify::Run>>,
     execution_id: OnceLock<Uuid>,
+    laptop: OnceLock<()>,
 }
 
 impl Drop for AppServerClient {
@@ -558,6 +559,7 @@ impl AppServerClient {
             scheduled_capacity: OnceLock::new(),
             graphify: OnceLock::new(),
             execution_id: OnceLock::new(),
+            laptop: OnceLock::new(),
         });
         let _ = client.self_ref.set(Arc::downgrade(&client));
         client
@@ -1035,6 +1037,54 @@ impl AppServerClient {
 
     pub fn set_original_worker_guard(&self, guard: Arc<dyn crate::original_worker::LaunchGuard>) {
         let _ = self.original_worker.set(guard);
+    }
+
+    pub(super) fn mark_laptop(&self) {
+        self.lock_routed_model();
+        let _ = self.laptop.set(());
+    }
+
+    // An idle app-server, registered client, queue entry or child is insufficient
+    // evidence. Sample only during a native Laptop usage event and never block
+    // another owner's RPC processing. The same eight turns must span both reads.
+    fn observe_laptop_overlap(&self, params: &Value) -> Option<()> {
+        let execution = self.execution_id.get()?;
+        let thread = params["threadId"].as_str()?;
+        let turn = params["turnId"].as_str()?;
+        if params.pointer("/tokenUsage/last/outputTokens")?.as_u64()? == 0
+            || self.thread_id.try_lock().ok()?.as_deref() != Some(thread)
+            || self.current_turn_id.try_lock().ok()?.as_deref() != Some(turn)
+            || self.cancel.is_cancelled()
+        {
+            return None;
+        }
+        let sample = || {
+            // Drop the registry guard before upgrading any weak client. The
+            // last strong reference re-enters this same mutex on Drop.
+            let clients = active_codex_clients().try_lock().ok()?.clone();
+            let mut active = HashMap::new();
+            for (id, weak) in clients.iter() {
+                let Some(client) = weak.upgrade() else {
+                    continue;
+                };
+                if id == execution
+                    || client.laptop.get().is_some()
+                    || client.cancel.is_cancelled()
+                    || client.capacity_stopped.load(Ordering::SeqCst)
+                {
+                    continue;
+                }
+                if let Some(native) = client.current_turn_id.try_lock().ok()?.clone() {
+                    active.insert(*id, native);
+                }
+            }
+            Some(active)
+        };
+        let server = sample()?;
+        if super::laptop::eight_distinct_turns(turn, &server, &sample()?) {
+            tracing::info!(%execution, %thread, %turn, ?server, "Laptop Codex usage overlapped eight active server turns");
+        }
+        Some(())
     }
 
     pub fn register_active_execution(execution_process_id: Uuid, client: &Arc<Self>) {
@@ -2689,6 +2739,12 @@ impl JsonRpcCallbacks for AppServerClient {
             cancel.cancel();
         }
         let method = notification.method.as_str();
+        if self.laptop.get().is_some()
+            && method == "thread/tokenUsage/updated"
+            && let Some(params) = notification.params.as_ref()
+        {
+            self.observe_laptop_overlap(params);
+        }
         // A provider error/retry is ambiguous first-run work. Revoke before
         // the native engine can turn a retry into another initialization.
         if method == "error"

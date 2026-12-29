@@ -1,10 +1,8 @@
-# Graphify source handoff
+[Graphify release notes](VK_GRAPHIFY.md)
 
-The backend embeds the Graphify worker and wheel lock. Include both in release
-source inventories. The repository settings card needs the matching frontend.
-[Integration notes](VK_GRAPHIFY.md) cover storage, first-run dependencies, metrics,
-test scope and pre-deployment checks. No restart, deployment, provider turn,
-worker queue change or production migration was performed.
+# Laptop pilot
+
+Release owner must verify the private package, writer EnvironmentFile and atomic client pins. See [activation](VK_LAPTOP_CODEX_PILOT.md). No live turn yet.
 
 # Native continuation
 

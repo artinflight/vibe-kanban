@@ -13,6 +13,11 @@ isolated test fixtures. Never select a queued or WakeWatch-armed session,
 even for a reply-only check. An empty Vibe queue cannot rule out a production
 reservation. Follow [delivery test isolation](scripts/dot-connector/followup-recovery/README.md#delivery-test-isolation).
 
+For a release including the [Laptop pilot](VK_LAPTOP_CODEX_PILOT.md), verify
+the separate private EnvironmentFile, current atomic client pins and drained
+Laptop transports. The writer binary alone leaves the pilot off. Preserve the
+independent [Composer settings](VK_COMPOSER_CAPACITY.md).
+
 1. Discover actual serving process/hash, public route/assets, data inode/target,
    service environment and protected-reader identity. Do not infer build identity
    from 0.1.42. Preserve dirty canonical work; branch from current operator staging

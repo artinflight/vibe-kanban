@@ -1,9 +1,8 @@
-# Graphify integration
+[Graphify integration](VK_GRAPHIFY.md)
 
-Branch `vk/6552-vk-graphify-inte` starts at fork/staging `5a24d9819`.
-Add host-local graph maintenance, agent context and per-machine repository health
-and usage. Preserve admission and exact execution receipts. See [Graphify](VK_GRAPHIFY.md).
-Cutover and frontend publication remain separate.
+# Laptop Codex
+
+One opt-in read-only workflow on Laptop. Preserve Green, eight ordinary lanes and Composer.
 
 # Existing conversations
 

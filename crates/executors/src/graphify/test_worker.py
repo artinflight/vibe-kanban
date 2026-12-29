@@ -1,4 +1,5 @@
 """Offline tests use the exact locked Graphify environment for real parsing."""
+import contextlib
 import io
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 import worker
@@ -64,7 +66,11 @@ class GraphTests(unittest.TestCase):
         self.git("switch", "-qc", "test")
         new = self.repo / "new.py"
         new.write_text("def added():\n    pass\n")
-        self.assertFalse(worker.query(self.db, self.base, "target"))
+        info = {}
+        self.assertEqual(worker.query(self.db, self.base, "target", metadata=info),
+                         [["dep.py", "target()"]])
+        self.assertEqual(info["state"], "declarations")
+        self.assertFalse(worker.query(self.db, self.base, "added"))
         worker.refresh(self.db, self.base)
         self.assertIn("added()", str(worker.query(self.db, self.base, "added")))
         self.git("add", "new.py")
@@ -104,6 +110,63 @@ class GraphTests(unittest.TestCase):
             worker.refresh(self.db, self.base)
         self.assertEqual(worker.status(self.db, "one")["trees"][0]["state"], "changed")
         self.assertFalse(worker.query(self.db, self.base, "target"))
+
+    def test_low_disk_reuses_only_matching_graph(self):
+        worker.refresh(self.db, self.base)
+        with patch.object(worker.shutil, "disk_usage") as disk, \
+                patch.object(worker, "extract", side_effect=AssertionError):
+            disk.return_value.free = 0
+            worker.refresh(self.db, self.base)
+            self.assertEqual(worker.status(self.db, "one")["trees"][0]["state"], "ready")
+            (self.repo / "dep.py").write_text("def modified(): pass")
+            worker.refresh(self.db, self.base)
+            self.assertEqual(worker.status(self.db, "one")["trees"][0]["state"], "low_disk")
+            self.assertFalse(worker.query(self.db, self.base, "target"))
+            self.assertEqual(worker.query(self.db, self.base, "caller"), [["caller.py", "caller()"]])
+            (self.repo / ".graphifyignore").write_text("caller.py\n")
+            self.assertFalse(worker.query(self.db, self.base, "caller"))
+
+    def test_ranking_omits_prose_and_unrelated_edges(self):
+        nodes = {"a": ["a.py", "a.py"], "b": ["a.py", "target()"],
+                 "c": ["a.py", "target target"], "d": ["a.py", "target"]}
+        edges = [["a", "contains", "b"], ["a", "contains", "c"], ["a", "rationale_for", "d"]]
+        data = worker.zlib.compress(json.dumps([nodes, edges]).encode())
+        self.assertEqual(worker.rank(data, "target"), [["a.py", "a.py", "contains", "a.py", "target()"]])
+        self.assertEqual(worker.rank(data, "unrelated"), [])
+
+    @unittest.skipUnless(worker.sys.platform.startswith("linux"), "Linux sandbox receipts")
+    def test_sandbox_cli_records_hit_without_opening_cache_for_write(self):
+        repo, execution = str(uuid.uuid4()), str(uuid.uuid4())
+        worker.refresh(self.db, dict(self.base, repo=repo))
+        with patch.dict(os.environ, VK_EXECUTION_PROCESS_ID=execution), \
+                patch("sys.argv", ["worker.py", repo, "target"]), \
+                contextlib.chdir(self.repo), \
+                patch.object(worker, "database", wraps=worker.database) as connect:
+            self.assertTrue(worker.main())
+            connect.assert_called_once_with(read_only=True)
+        worker.record(self.db, [[repo, execution, False, 0, 200, 0, "a", None, "not_ready"]])
+        self.assertEqual(worker.status(self.db, repo)["delivery"][0]["answered"], 1)
+
+    @unittest.skipUnless(worker.sys.platform.startswith("linux"), "Linux sandbox receipts")
+    def test_read_only_query_receipts_are_per_turn_and_idempotent(self):
+        repo, first, second = (str(uuid.uuid4()) for _ in range(3))
+        self.assertIsNone(worker.receipt("../x", first, True))
+        with patch.dict(os.environ, VK_EXECUTION_PROCESS_ID=first):
+            self.assertTrue(worker.note_query(repo, False))
+            self.assertTrue(worker.note_query(repo, True))
+            self.assertTrue(worker.note_query(repo, True))
+        with patch.dict(os.environ, VK_EXECUTION_PROCESS_ID=second):
+            self.assertTrue(worker.note_query(repo, False))
+        runs = [[repo, first, False, 0, 400, 30, "model", "match", "cold"],
+                [repo, second, True, 30, 300, 20, "model", "match", "ready"]]
+        worker.record(self.db, runs)
+        worker.record(self.db, runs)
+        report = worker.status(self.db, repo)
+        self.assertEqual(report["delivery"], [
+            dict(state="cold", runs=1, queried=1, answered=1),
+            dict(state="ready", runs=1, queried=1, answered=0)])
+        self.assertFalse(report["comparisons"])
+        self.assertFalse(worker.receipt(repo, first, True).exists())
 
     def test_token_differences_need_both_measured_cohorts(self):
         worker.record(self.db, [

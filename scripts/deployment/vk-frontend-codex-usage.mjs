@@ -1,6 +1,7 @@
 const monitor = "http://127.0.0.1:4177/api/mobile/control";
 const maxAge = 60_000;
-const maxBytes = 64 * 1024;
+// The mobile control response includes telemetry history in addition to limits.
+const maxBytes = 1024 * 1024;
 
 function readLimit(limit, now) {
   const expiresAt = Date.parse(limit?.resetsAt);

@@ -4,7 +4,10 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { openScheduler, serveUsageScheduler } from "./vk-usage-scheduler.mjs";
-import { quotaObservation } from "./vk-frontend-codex-usage.mjs";
+import {
+  quotaObservation,
+  readObservation,
+} from "./vk-frontend-codex-usage.mjs";
 
 const account = "a".repeat(64);
 const workspace = { id: randomUUID(), task_id: null };
@@ -266,4 +269,23 @@ test("only same-origin Green POSTs can submit valid Codex jobs, no prompts retur
     workspaceId: null,
   });
   s.close();
+});
+
+test("the bounded reader accepts control telemetry over 64 KiB and returns only quota", async (t) => {
+  const view = {
+    fresh: true,
+    cycle: account + ":1",
+    checkedAt: new Date().toISOString(),
+    weekly: {
+      windowMinutes: 10080,
+      usedPercent: 12,
+      resetsAt: new Date(Date.now() + 120000).toISOString(),
+    },
+    shortWindowStatus: "not_reported",
+    telemetry: "x".repeat(90 * 1024),
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json(view));
+  assert.deepEqual(await readObservation(), quotaObservation(view));
+  view.telemetry = "x".repeat(1024 * 1024);
+  assert.equal(await readObservation(), null);
 });

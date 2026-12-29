@@ -385,6 +385,39 @@ def verify_overlaps(db, key, eligible, outcomes, repos):
     check.require(not pending, OVERLAP)
 
 
+# Reviewed version-2 admission ledger digest -> (immediate successor, unchanged HEAD).
+# The digest binds workspace, session, execution, inventory and retained obligations.
+# This is local continuation evidence only. The Git publication failure remains.
+INTERRUPTED_ADMISSIONS = {
+    'cbce261e8375dd90c12d82dc6308e400c403db4b5d8de6419b757f0b050e7765':
+        '073aed59cec36740e29847ec7c73a3bb877af39fc7fa961b15546cdcb48941f4',
+}
+
+
+def reviewed_interruption(db, execution, session, record, expected, successor, states):
+    """Corroborate a stopped writer whose original admission never completed."""
+    reason = 'reviewed baseline symlink or target tree changed'
+    check.require(record.get('admission_failure') == record.get('reason') == reason
+                  and record.get('repositories') == [] and record.get('inventory_version') == 1
+                  and record.get('session') == session and len(states) == 1
+                  and record.get('observation_inventory') and successor
+                  and successor[0], MISSING)
+    rid, before, after, _, _ = states[0]
+    obligation = record['obligations'][str(uuid.UUID(bytes=rid))]
+    observed = f'{uuid.UUID(bytes=successor[0])}:{before}'
+    check.require(before == after and not obligation.get('unverifiable')
+                  and hashlib.sha256(observed.encode()).hexdigest() == expected, MISSING)
+    pair = db.execute("""SELECT e.id, e.status, e.session_id, j.observation_state
+                         FROM execution_processes e JOIN turn_github_sync j
+                         ON e.id=j.execution_process_id WHERE e.id IN (?,?)
+                         AND j.workspace_id=? AND e.dropped=0 AND e.completed_at IS NOT NULL""",
+                      (execution, successor[0], uuid.UUID(record['workspace']).bytes)).fetchall()
+    sid = uuid.UUID(session).bytes
+    check.require(len(pair) == 2 and set(pair) == {
+        (execution, 'killed', sid, 'pending'),
+        (successor[0], 'completed', sid, 'observed')}, MISSING)
+
+
 def corroborate(db, workspace, execution, session, start, finish, states, paths,
                 request, originals, report, eligible):
     """Separate proof for historical uncertainty, never a replacement observation."""
@@ -392,8 +425,9 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
     wid = workspace['id']
     eid = str(uuid.UUID(bytes=execution))
     record, digest = read_ledger(wid, eid)
-    check.require(record.get('state') == 'blocked' and record.get('reason') == RETAINED
-                  and not record.get('observation_complete'), MISSING)
+    reviewed = INTERRUPTED_ADMISSIONS.get(digest)
+    check.require(record.get('state') == 'blocked' and not record.get('observation_complete')
+                  and (record.get('reason') == RETAINED or reviewed is not None), MISSING)
     history = report.get('reason') == HISTORY
     if history:
         verify_history(record, report, paths, states)
@@ -428,6 +462,9 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
                         (uuid.UUID(wid).bytes, execution, datetime.fromtimestamp(start, timezone.utc).isoformat()))
     successor = next(iter(others), None)
     overlap = successor is not None and when(successor[1]) <= captured
+    if reviewed is not None:
+        check.require(not overlap and job_state == 'waiting' and not legacy and not report, MISSING)
+        reviewed_interruption(db, execution, session, record, reviewed, successor, states)
     if successor and not overlap:
         check.require(not successor[3] and successor[4] == 'codingagent', MISSING)
         next_states = db.execute("""SELECT repo_id,before_head_commit,created_at
@@ -445,9 +482,18 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
         if Path(obligation['path']) not in paths[ident]:
             # A rename leaves the inherited obligation at its original path.
             # Native states still bind both endpoints to the same repo UUID.
-            check.require(not legacy and report.get('reason') in (NO_MATCH, None)
-                          and record.get('admission_failure') == MOVED
-                          and inventory_matches(record['observation_inventory'], paths), MISSING)
+            moved = (report.get('reason') in (NO_MATCH, None)
+                     and record.get('admission_failure') == MOVED
+                     and inventory_matches(record['observation_inventory'], paths))
+            # A physical rename can fail linked-capture validation before
+            # the admission inventory is persisted. Require the exact prior
+            # observed obligation and unchanged native heads in that case.
+            renamed = (report.get('reason') == INVENTORY
+                       and record.get('admission_failure') == 'unproven linked checkout for original capture'
+                       and record.get('repositories') == [] and 'observation_inventory' not in record
+                       and before == after and before in commits
+                       and inventory_matches(report.get('repositories', []), paths))
+            check.require(not legacy and (moved or renamed), MISSING)
             anchors[ident] = prior_location(db, wid, execution, ident, obligation, paths[ident][0])
         else:
             check.require(before in commits, MISSING)
@@ -486,6 +532,109 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
                 successor=str(uuid.UUID(bytes=successor[0])) if successor else None)
 
 
+# A closed set of independently reviewed historical records. Neither a
+# workspace ID nor a commit alone confers permission. Each digest covers the
+# entire set of native captures, private ledgers and registered repositories.
+# New executions always take the ordinary path.
+REVIEWED_CAPTURES = {
+    'b53029b720b6ef5e6f8253e654f70bf520cf5327154dbf89eb13aad9eb78eb73': (
+        38, '33a94c57d2eafea221a08de45a29d5c68b6b4e4d0d5a85e4d73ba7c83b6d655f'),
+    '3aeb98f96840326fec16f806aca549e4f0734ecd561062742c3f20048e449660': (
+        30, '3fa1d5b337680542bda1c2bc1e9211c126d21d213dd5f1a51bddb39471d2321e'),
+    'd89d45c8a0fcd803f5753b429aed7a21e322516fbd465f055d5add6f870b2e2a': (
+        11, '213a5de7cb2c3be5f10355bd28b179df0b4a88ea6b9b528acb75cd11a05e2feb'),
+    'f10d9b180df1719789574ae0e313df9995a87ff48a0dd93c4a521722a8c267f5': (
+        10, '1279141b5a906c53bf206ba10aeff67d7d6024908b619a314995ad79b6619a4a'),
+    'dcb495926d88f6b6ec5ac30009c3388a5876f0272d9011d3136e8f0eefdf9a2d': (
+        9, '666037721cd31d86af29fa4b8c9f3d855732f1e5a33ff3ad3bbb71d21e8706db'),
+    '8ae36df57552c16ce58c3ef8b5142791edf49187102dbacf4b61e4da09a23017': (
+        11, '6dbbb7c366f90d623b0868d3520299eb6cec8fc68d146402d345c78a9e59e012'),
+}
+REVIEW = 'Historical repository evidence changed. Review the original turns and checkout'
+
+
+def closed_history(db, workspace, executions, paths, repos):
+    from followup_binding import when
+    key = uuid.UUID(workspace['id']).bytes
+    facts = []
+    commits = {rid: set() for rid in paths}
+    for execution in executions:
+        row = db.execute("""
+            SELECT e.session_id,e.started_at,e.completed_at,e.status,e.exit_code,
+                   j.request,j.observation_state,j.observation_report,j.writer_group
+            FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
+            JOIN sessions s ON e.session_id=s.id AND j.workspace_id=s.workspace_id
+            WHERE e.id=? AND j.workspace_id=? AND e.dropped=0 AND e.run_reason='codingagent'
+              AND j.state IN ('blocked','waiting')
+        """, (execution, key)).fetchone()
+        check.require(row and row[1] and row[2] and terminal(row[3], row[4])
+                      and when(row[1]) <= when(row[2]) <= time.time(), REVIEW)
+        sid, eid = str(uuid.UUID(bytes=row[0])), str(uuid.UUID(bytes=execution))
+        ledger, digest = read_ledger(workspace['id'], eid)
+        request = json.loads(row[5])
+        check.require(request.get('workspace') == workspace['id'] and request.get('turn') == eid
+                      and request.get('session', sid) == sid and ledger.get('session', sid) == sid
+                      and ledger['state'] == 'blocked' and not ledger.get('observation_complete')
+                      and ledger['reason'] in (RETAINED, 'owner repository binding changed'), REVIEW)
+        report = json.loads(row[7] or '{}')
+        check.require((row[6] == 'failed' and report.get('version') == 2
+                       and report.get('state') == 'blocked' and report.get('turn') == eid
+                       and report.get('workspace') == workspace['id']
+                       and report.get('reason') in (INVENTORY, NO_MATCH))
+                      or (row[6] == 'pending' and row[3] == 'killed' and row[7] is None), REVIEW)
+        states = db.execute("""
+            SELECT repo_id,before_head_commit,after_head_commit,created_at,updated_at
+            FROM execution_process_repo_states WHERE execution_process_id=? ORDER BY repo_id
+        """, (execution,)).fetchall()
+        requested = {r['id']: Path(r['path']) for r in request['repositories']}
+        check.require(states and len(states) == len(requested) == len(request['repositories'])
+                      and set(requested) == set(ledger['obligations'])
+                      and set(requested) == {str(uuid.UUID(bytes=r[0])) for r in states}
+                      and requested.keys() <= paths.keys(), REVIEW)
+        native = []
+        for repo, before, after, created, captured in states:
+            rid = str(uuid.UUID(bytes=repo))
+            current = paths[rid][0]
+            obligation = ledger['obligations'][rid]
+            for path in (requested[rid], Path(obligation['path'])):
+                if path not in paths[rid]:
+                    check.require(path.parent.parent in (check.POOL, check.SERVING)
+                                  and path.name == current.name
+                                  and path.parent.name.startswith(workspace['id'][:4] + '-')
+                                  and not os.path.lexists(path.parent), REVIEW)
+            check.require(before and after and when(row[1]) <= when(created) <= when(row[2])
+                          and when(row[2]) <= when(captured) <= time.time(), REVIEW)
+            commits[rid].update([before, after, *obligation['commits']])
+            native.append([rid, before, after, created, captured])
+        facts.append([eid, sid, *row[1:], digest, native])
+    identity = sorted((rid, str(repo), name, str(paths[rid][0])) for rid, (repo, name) in repos.items())
+    review = fingerprint([workspace['id'], workspace['branch'], identity, facts]).hex()
+    return review, commits
+
+
+def reviewed_captures(db, workspace, failures, paths, repos, originals):
+    if not failures:
+        return set()
+    # ordinary_boundary supplies all non-observed turns, newest first.
+    reviewed = REVIEWED_CAPTURES.get(hashlib.sha256(failures[-1]).hexdigest())
+    if not reviewed:
+        return set()
+    count, expected = reviewed
+    executions = failures[-count:]
+    check.require(len(executions) == count, REVIEW)
+    actual, commits = closed_history(db, workspace, executions, paths, repos)
+    check.require(actual == expected, REVIEW)
+    # An attested interval cannot be used to justify a branch correction.
+    from followup_binding import git
+    for locations in paths.values():
+        check.require(not locations[0].is_symlink()
+                      and git(locations[0], 'symbolic-ref', 'HEAD') ==
+                      'refs/heads/' + workspace['branch'], REVIEW)
+    for rid, retained in commits.items():
+        originals[rid].update(retained)
+    return set(executions)
+
+
 def retained_originals(db, workspace, failures):
     """Return local continuation evidence. Caller separately checks the idle boundary."""
     from followup_binding import when, git
@@ -499,7 +648,13 @@ def retained_originals(db, workspace, failures):
     originals = {rid: set() for rid in repos}
     outcomes = []
     eligible = set()
+    reviewed = reviewed_captures(db, workspace, failures, paths, repos, originals)
     for execution in failures:
+        if execution in reviewed:
+            outcomes.append(dict(execution=str(uuid.UUID(bytes=execution)),
+                                 witness='reviewed_native_captures',
+                                 disposition='originals_retained_observation_unproven'))
+            continue
         eid = str(uuid.UUID(bytes=execution))
         row = db.execute("""SELECT j.request,j.observation_report,e.completed_at,e.session_id,
                                    e.status,e.exit_code,e.started_at,j.observation_state,j.state

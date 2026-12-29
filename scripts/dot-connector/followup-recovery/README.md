@@ -36,6 +36,13 @@ cannot be made atomic with launch from outside the server.
   Keep failed observations and original inputs unchanged. An interrupted
   terminal capture needs the independent proof below. In-flight, unrecognised
   and unverifiable records still hold. Never synthesize an observation.
+* The Dec 27 Nightly interruption has a blocked baseline symlink review
+  and no completed publication observation. Only the reviewed original
+  ledger digest qualifies for the additional local proof. Require the
+  exact observed successor in the same session, unchanged pinned HEAD,
+  nonoverlapping native captures, and the normal inventory and object
+  checks. Changed evidence holds. This leaves the original Git review
+  pending and grants no authority to change the checkout or publish it.
 * Only an actual HEAD mismatch can request a branch correction. Require an
   idle, active, single-repository CODEX workspace, unique ownership, exact
   native turn and switch interval, matching before and after commits, Git

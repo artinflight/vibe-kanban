@@ -1296,6 +1296,7 @@ pub trait ContainerService: Send + Sync {
         workspace: &Workspace,
         execution_process: &ExecutionProcess,
         executor_action: &ExecutorAction,
+        pending: &mut db::models::execution_process::PendingLaunch,
     ) -> Result<(), ContainerError>;
 
     async fn stop_execution(
@@ -1975,18 +1976,22 @@ pub trait ContainerService: Send + Sync {
             .await?;
         }
 
+        // Missing coding turns belong to pre_worker reconciliation under admission.
+        // Only this launch can prove it has not yet attempted worker dispatch.
+        let mut pending = db::models::execution_process::PendingLaunch::new(
+            &self.db().pool,
+            execution_process.id,
+        );
         if let Err(start_error) = self
-            .start_execution_inner(workspace, &execution_process, executor_action)
+            .start_execution_inner(workspace, &execution_process, executor_action, &mut pending)
             .await
         {
-            // Mark process as failed
-            if let Err(update_error) = ExecutionProcess::update_completion(
-                &self.db().pool,
-                execution_process.id,
-                ExecutionProcessStatus::Failed,
-                None,
-            )
-            .await
+            if let Err(update_error) =
+                db::models::execution_process::PendingLaunch::fail_if_running(
+                    &self.db().pool,
+                    execution_process.id,
+                )
+                .await
             {
                 tracing::error!(
                     "Failed to mark execution process {} as failed after start error: {}",
@@ -1995,6 +2000,7 @@ pub trait ContainerService: Send + Sync {
                 );
             }
 
+            pending.disarm();
             if start_error.is_execution_limit_reached() {
                 if let Err(drop_error) = ExecutionProcess::drop_at_and_after(
                     &self.db().pool,
@@ -2059,6 +2065,7 @@ pub trait ContainerService: Send + Sync {
             return Err(start_error);
         }
 
+        pending.disarm();
         // Start processing normalised logs for executor requests and follow ups
         let workspace_root = self.workspace_to_current_dir(workspace);
         #[cfg_attr(feature = "qa-mode", allow(unused_variables))]

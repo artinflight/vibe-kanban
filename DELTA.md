@@ -3820,6 +3820,13 @@ worker starts. Keep the input and original Git evidence intact. See the
 [rollout and receipt checks](scripts/dot-connector/followup-recovery/README.md#interrupted-follow-up-before-worker-launch).
 The new migration and server require a separately approved rollout.
 
+## Interrupted setup after coding turn creation
+
+Keep missing-turn reconciliation under native admission. Once the turn is
+saved, cancellation during setup schedules a conditional failure for that
+execution. Disarm before polling spawn. Never infer failure from silence,
+elapsed time or missing logs. The change requires a backend rollout.
+
 ## 2026-12-29 — Local Git verification before follow-ups
 
 Use Git status with `for_send=true` to check the current branch, HEAD,

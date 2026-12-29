@@ -689,6 +689,61 @@ class ExistingChat(unittest.TestCase):
             with self.assertRaises(check.Hold):
                 boundary.retained_originals(self.db, workspace, [key(EID)])
 
+    def test_late_capture_requires_continuous_reviewed_move_with_identical_heads(self):
+        path = self.history('completed', legacy=False, successor=False)
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        paths = {RID: (self.path, self.serving / self.workspace.name / 'repo')}
+        repos = {RID: (Path(self.repo['path']), self.repo['name'])}
+        head = binding.git(self.path, 'rev-parse', 'HEAD')
+        old = self.pool / (WID[:4] + '-older') / 'repo'
+        held = json.loads(path.read_text())
+        held.update(admission_failure=boundary.MOVED)
+        held['obligations'][RID].update(path=str(old), commits=[], unverifiable=True)
+        path.write_text(json.dumps(held))
+        self.db.execute("UPDATE execution_process_repo_states SET before_head_commit=?", (head,))
+        self.db.execute("UPDATE turn_github_sync SET observation_report=json_set(observation_report,"
+                        "'$.reason',?)", (boundary.NO_MATCH,))
+        digest, _ = boundary.closed_history(self.db, workspace, [key(EID)], paths, repos)
+        review = {hashlib.sha256(key(EID)).hexdigest(): (1, digest)}
+        chain = [key(EID)]
+        for offset, lag in [(100, 1), (200, 11)]:
+            eid = str(uuid.uuid4())
+            file = path.with_name(eid + '.json')
+            file.write_text(json.dumps(dict(held, turn=eid)))
+            file.chmod(0o600)
+            start, end, captured = [datetime.fromtimestamp(1900000000 + offset + delta,
+                                     timezone.utc).isoformat() for delta in (0, 60, 60 + lag)]
+            self.db.execute("""INSERT INTO execution_processes VALUES
+                (?,?,'completed',0,0,?,?,'codingagent',?)""", (key(eid), key(SID), end, start, start))
+            self.db.execute("INSERT INTO execution_process_repo_states VALUES(?,?,?,?,?,?)",
+                            (key(eid), key(RID), head, head, captured, start))
+            self.db.execute("""INSERT INTO turn_github_sync SELECT workspace_id,?,writer_group,
+                observation_state,json_set(request,'$.turn',?),?,state,
+                json_set(observation_report,'$.turn',?),json_set(report,'$.turn',?)
+                FROM turn_github_sync WHERE execution_process_id=?""",
+                (key(eid), eid, start, eid, eid, key(EID)))
+            chain.insert(0, key(eid))
+        with patch.dict(boundary.REVIEWED_CAPTURES, review, clear=True), \
+             patch.object(boundary.time, 'time', return_value=2000000000):
+            result = boundary.retained_originals(self.db, workspace, chain)
+            self.assertEqual(result['turns'][0]['prior_evidence'][RID]['turn'], EID)
+            self.assertFalse(result['observation_repaired'])
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, workspace, chain[::2])
+            for table, field, value in [('execution_process_repo_states', 'before_head_commit', 'a'*40),
+                                        ('execution_processes', 'session_id', key(RID)),
+                                        ('execution_processes', 'dropped', 1)]:
+                self.db.execute('SAVEPOINT changed')
+                column = 'id' if table == 'execution_processes' else 'execution_process_id'
+                self.db.execute(f'UPDATE {table} SET {field}=? WHERE {column}=?', (value, chain[1]))
+                with self.assertRaises(check.Hold):
+                    boundary.retained_originals(self.db, workspace, chain)
+                self.db.execute('ROLLBACK TO changed')
+            file.write_text(json.dumps(dict(held, turn=eid, obligations={})))
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, workspace, chain)
+        self.post.assert_not_called()
+
     def test_renamed_workspace_proves_old_obligation_even_after_new_commit(self):
         previous, anchor = self.moved_history()
         self.send()

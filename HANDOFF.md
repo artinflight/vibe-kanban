@@ -1,3 +1,5 @@
+[Graphify release notes](VK_GRAPHIFY.md)
+
 # Laptop pilot
 
 Release owner must verify the private package, writer EnvironmentFile and atomic client pins. See [activation](VK_LAPTOP_CODEX_PILOT.md). No live turn yet.

@@ -1,3 +1,5 @@
+[Graphify integration](VK_GRAPHIFY.md)
+
 # Laptop Codex
 
 One opt-in read-only workflow on Laptop. Preserve Green, eight ordinary lanes and Composer.

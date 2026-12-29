@@ -80,6 +80,20 @@ pub async fn init_repo(
     Ok(ResponseJson(ApiResponse::success(repo)))
 }
 
+async fn graphify_status(
+    State(deployment): State<DeploymentImpl>,
+    Path(repo_id): Path<Uuid>,
+) -> Result<ResponseJson<ApiResponse<serde_json::Value>>, ApiError> {
+    deployment
+        .repo()
+        .get_by_id(&deployment.db().pool, repo_id)
+        .await?;
+    let status = executors::graphify::status(repo_id)
+        .await
+        .unwrap_or_else(|| serde_json::json!({"unavailable":true}));
+    Ok(ResponseJson(ApiResponse::success(status)))
+}
+
 pub async fn get_repo_branches(
     State(deployment): State<DeploymentImpl>,
     Path(repo_id): Path<Uuid>,
@@ -420,6 +434,7 @@ pub fn router() -> Router<DeploymentImpl> {
             "/repos/{repo_id}",
             get(get_repo).put(update_repo).delete(delete_repo),
         )
+        .route("/repos/{repo_id}/graphify", get(graphify_status))
         .route("/repos/{repo_id}/branches", get(get_repo_branches))
         .route("/repos/{repo_id}/remotes", get(get_repo_remotes))
         .route("/repos/{repo_id}/prs", get(list_open_prs))

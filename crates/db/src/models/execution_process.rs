@@ -504,6 +504,18 @@ impl ExecutionProcess {
         .await?;
         tx.commit().await?;
 
+        Self::observe_completion(pool, id, status, completed_at).await;
+        Ok(())
+    }
+
+    /// Shared by the normal exit monitor and conditional pre-worker failure.
+    /// Call only after the corresponding completion transaction commits.
+    pub async fn observe_completion(
+        pool: &SqlitePool,
+        id: Uuid,
+        status: ExecutionProcessStatus,
+        completed_at: Option<DateTime<Utc>>,
+    ) {
         if let Some(at) = completed_at
             && std::env::var_os("VK_ROUTING_EVENTS_FILE").is_some()
         {
@@ -538,7 +550,6 @@ impl ExecutionProcess {
                 _ => {}
             }
         }
-        Ok(())
     }
 
     pub fn executor_action(&self) -> Result<&ExecutorAction, anyhow::Error> {

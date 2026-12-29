@@ -75,6 +75,37 @@ cannot be made atomic with launch from outside the server.
   read-only system namespace. Only the verifier needs the private database
   directory for the conditional update. Both use the existing archive locks.
 
+## Native continuation and reviewed history
+
+The composer prediction helper opens the existing thread. Before every
+thread call and while waiting for responses, check that its source is still
+the latest completed Vibe execution. A newer owner cancels only that helper's
+client. Never remove a lock, terminate the foreground owner or resend a turn.
+The executor retries only an explicit refusal to resume the same thread before
+input, with bounded delays. A persistent owner or uncertain reply still stops
+delivery. Updating the helper alone does not activate the compiled changes.
+
+A physical folder rename requires native workspace and repository identities,
+the registered branch, the actual Git common directory and linked checkout
+backlink, an absent previous location and retained originals. A missing
+original stays unverified. Keep the earlier publication hold even when new
+local captures succeed. Use an earlier matching observation for an unchanged
+failed resume only when the old obligation and both native endpoints agree.
+
+Six closed historical intervals needed separate review of their native
+captures, registrations, Git objects and private ledgers. The hashes in
+`REVIEWED_CAPTURES` pin the full ordered evidence, including original failures
+and exact repository inventory. They do not exempt a workspace. Recheck each
+job, registered branch and commit on every use. Evaluate newer records
+normally. The separate interrupted baseline case still requires its exact
+successor. A mismatch requires investigation of the originals. Never refresh
+a digest merely to get past a hold. A successful check permits only ordinary
+input after fresh admission. No history rewrite, branch correction, replay or
+publication follows from it.
+
+The reviewed dispatch wrapper adds the WakeWatch flag only for its exact
+scheduled session. Ordinary connector calls must carry no such marker.
+
 ## Interrupted turns and historical evidence
 
 The deployed connector applies a read-only test for ordinary input. A terminal

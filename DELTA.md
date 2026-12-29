@@ -3796,3 +3796,12 @@ verified install and rollback pair from workspace commit f4b2ac689. Retain
 the existing status trigger, restore the original reviewed_message_changed
 trigger and remove only vk_5fcf_preserve_read for the new writer. Reapply
 compatibility on rollback to the old writer. This merge does not deploy.
+
+## 2026-12-29 — Existing conversation continuity
+
+A new native execution overlapped a prediction sampling the same thread.
+Yield the prediction and bound pre-input resume retries to the exact writer
+refusal. Integrate the existing-chat draft and send fixes, registered-worktree
+observation and read-only historical evidence checks. Preserve original
+failures and missing history as publication holds. The independent connector
+release and per-sample helper can be verified without a backend restart.

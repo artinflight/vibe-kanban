@@ -1,3 +1,10 @@
+# Native continuation
+
+The composer helper runs per sample. The executor and embedded Git observer
+require a separately approved backend rollout. Verify same-thread delivery
+and the next local capture after rollout. Do not replay rejected inputs or
+clear Git holds. See the [release checks](scripts/dot-connector/followup-recovery/README.md).
+
 # Workspace reply layout
 
 [PR #308](https://github.com/artinflight/vibe-kanban/pull/308) keeps the editor

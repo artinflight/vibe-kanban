@@ -445,7 +445,7 @@ class DiagnosticTests(unittest.TestCase):
         client.process.stdin.write.assert_not_called()
 
     def check_capacity(self, count, *, samplers=0, settings=b'', approved=False,
-                       preflight=True, admitted=False, dispatching=True):
+                       preflight=True, admitted=False, dispatching=True, dedicated=False):
         from unittest.mock import patch
         m = self.m
         guards = b'\0'.join((b'VK_CODEX_BASE_COMMAND=' + bytes(m.LAUNCHER),
@@ -456,7 +456,36 @@ class DiagnosticTests(unittest.TestCase):
         with patch.object(Path, 'read_bytes', return_value=guards), \
              patch.object(m.subprocess, 'check_output', side_effect=[units, '123']), \
              patch.object(m, 'backend_allows_prediction_slot', return_value=approved):
-            m.capacity(preflight=preflight, admitted=admitted, dispatching=dispatching)
+            return m.capacity(preflight=preflight, admitted=admitted, dispatching=dispatching,
+                              dedicated=dedicated)
+
+    def test_warm_worker_requires_explicit_budget_even_with_spare_lanes(self):
+        policy = dict(settings=b'VK_CODEX_MAX_ACTIVE_PREDICTIONS=1', approved=True)
+        self.assertFalse(self.check_capacity(0))
+        self.assertTrue(self.check_capacity(0, **policy))
+        self.assertTrue(self.check_capacity(8, **policy))
+        for occupied in (0, 6, 7, 8):
+            worker = dict(dedicated=True, preflight=False, dispatching=False, samplers=1)
+            self.assertTrue(self.check_capacity(occupied, **worker, **policy))
+            for invalid in (dict(approved=False), dict(settings=b'')):
+                with self.assertRaises(ValueError):
+                    self.check_capacity(occupied, **worker, **(policy | invalid))
+            with self.assertRaises(ValueError):
+                self.check_capacity(occupied, **(worker | dict(samplers=2)), **policy)
+
+    def test_persistent_worker_uses_existing_unit_and_isolation(self):
+        from unittest.mock import patch
+        m = self.m
+        with patch.object(m.subprocess, 'Popen') as popen:
+            m.dispatch(*self.ids, persistent=True)
+        args = popen.call_args.args[0]
+        self.assertIn('--unit=vk-exec-codex-composer.service', args)
+        self.assertIn('--property=MemoryMax=1G', args)
+        self.assertIn('--property=KillMode=control-group', args)
+        self.assertIn('--property=TasksMax=128', args)
+        self.assertIn('--property=RuntimeMaxSec=3600', args)
+        self.assertEqual(args[-1], '--worker')
+        self.assertNotIn(str(self.ids[0]), args)
 
     def test_reserved_slot_can_be_used_by_a_foreground_job_after_admission(self):
         self.check_capacity(6)

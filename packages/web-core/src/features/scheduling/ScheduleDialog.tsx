@@ -22,6 +22,7 @@ import {
 type Entry = ScheduleEntry;
 
 const statusLabels: Record<ScheduleEntry['status'], string> = {
+  syncing: 'Waiting for background confirmation',
   pending: 'Scheduled',
   dispatching: 'Dispatch requested',
   due: 'Reminder due',
@@ -66,10 +67,13 @@ export function ScheduleDialog({
   const [threshold, setThreshold] = useState('');
   const [title, setTitle] = useState(draft?.title ?? '');
   const [finished, setFinished] = useState(false);
+  const [id] = useState(() => crypto.randomUUID());
+  const awaitingConfirmation = entries.some(
+    (entry) => entry.id === id && entry.status === 'syncing'
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [permission, setPermission] = useState(browserNotificationPermission);
-  const [id] = useState(() => crypto.randomUUID());
   const selectedRequest = draft?.request;
   const config = selectedRequest?.executor_config;
   const canUseThreshold = usageEnabled && config?.executor === 'CODEX';
@@ -165,8 +169,8 @@ export function ScheduleDialog({
             {request && !finished ? 'Schedule workspace' : 'Schedules'}
           </DialogTitle>
           <DialogDescription>
-            Keep Vibe open in this browser. Overdue schedules are picked up when
-            you return.
+            Usage-based starts run even when Vibe is closed. Keep Vibe open in
+            this browser for reminders and time-only starts.
           </DialogDescription>
         </DialogHeader>
         {!finished && (
@@ -233,7 +237,9 @@ export function ScheduleDialog({
                 />
                 <span className="text-low">
                   Both limits must qualify when Codex reports a short window and
-                  a weekly limit.
+                  a weekly limit. The local Vibe service stores the prompt and
+                  settings until launch. Cancel here before clearing browser
+                  data.
                 </span>
               </label>
             )}
@@ -289,7 +295,9 @@ export function ScheduleDialog({
         )}
         {finished && (
           <p role="status" className="text-success">
-            Schedule saved.
+            {awaitingConfirmation
+              ? 'Saved locally. Waiting for background confirmation.'
+              : 'Schedule saved.'}
           </p>
         )}
         {(error || storageError) && (
@@ -318,7 +326,18 @@ export function ScheduleDialog({
                     Above {entry.usageThreshold}% remaining in CodexUsage
                   </div>
                 )}
-                <div>{statusLabels[entry.status]} · This browser</div>
+                <div>
+                  {statusLabels[entry.status]} ·{' '}
+                  {entry.background && entry.status !== 'syncing'
+                    ? 'Background'
+                    : 'This browser'}
+                </div>
+                {entry.status === 'syncing' && (
+                  <div className="text-low">
+                    Keep Vibe open until confirmed. Do not submit a second
+                    schedule.
+                  </div>
+                )}
                 {entry.settings && (
                   <div className="break-words text-low">{entry.settings}</div>
                 )}
@@ -343,10 +362,16 @@ export function ScheduleDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      (entry.background && entry.status === 'dispatching') ||
+                      (!entry.background && entry.status === 'syncing')
+                    }
                     onClick={() => void handleRemove(entry)}
                   >
-                    {entry.status === 'pending' ? 'Cancel schedule' : 'Dismiss'}
+                    {entry.status === 'pending' || entry.status === 'syncing'
+                      ? 'Cancel schedule'
+                      : 'Dismiss'}
                   </Button>
                 </div>
               </li>

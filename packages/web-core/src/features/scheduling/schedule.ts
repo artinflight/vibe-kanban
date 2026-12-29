@@ -17,6 +17,7 @@ export type ScheduleInput = ScheduleDraft & {
 };
 
 export type ScheduleStatus =
+  | 'syncing'
   | 'pending'
   | 'dispatching'
   | 'due'
@@ -29,6 +30,7 @@ export type ScheduleEntry = Omit<ScheduleInput, 'request' | 'dueAt'> & {
   status: ScheduleStatus;
   workspaceId?: string;
   usageAccount?: string;
+  background?: boolean;
   request?: CreateAndStartWorkspaceRequest;
 };
 

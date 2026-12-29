@@ -1,9 +1,15 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
-import { openScheduler, serveUsageScheduler } from "./vk-usage-scheduler.mjs";
+import {
+  openScheduler,
+  reserveAdmission,
+  serveUsageScheduler,
+} from "./vk-usage-scheduler.mjs";
 import {
   quotaObservation,
   readObservation,
@@ -288,4 +294,59 @@ test("the bounded reader accepts control telemetry over 64 KiB and returns only 
   assert.deepEqual(await readObservation(), quotaObservation(view));
   view.telemetry = "x".repeat(1024 * 1024);
   assert.equal(await readObservation(), null);
+});
+
+test("the owner hold survives quota rollover and leaves the exact queued request unclaimed", async (t) => {
+  const dir = resolve("reserve-test-" + randomUUID());
+  mkdirSync(dir, { mode: 0o700 });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const helper = resolve(dir, "admission.py");
+  const policy = resolve(dir, "release");
+  const dbFile = resolve(dir, "queue.sqlite");
+  const row = { ...job(), threshold: 5 };
+  let observation = { ...reading(), remainingPercent: 10 };
+  const starts = [];
+  const call = async (path, request, id) => {
+    if (path === "/workspaces/start") starts.push({ request, id });
+    return { workspace };
+  };
+  const open = () =>
+    openScheduler(
+      dbFile,
+      async () => observation,
+      call,
+      reserveAdmission(helper),
+    );
+  const first = open();
+  assert.equal(first.handle(row).state, "pending");
+  // A missing or unavailable guard is a hold.
+  await first.tick();
+  assert.equal(status(first, row).state, "pending");
+  writeFileSync(
+    helper,
+    `
+import os, sys
+from pathlib import Path
+assert sys.argv[1:] == ['admit']
+assert 'VK_WORKSPACE_ID' not in os.environ
+assert 'VK_EXECUTION_PROCESS_ID' not in os.environ
+if not Path(${JSON.stringify(policy)}).exists():
+    raise SystemExit(75)
+print('allow')
+`,
+  );
+  await first.tick();
+  assert.equal(status(first, row).state, "pending");
+  first.close();
+  const restarted = open();
+  observation = { ...reading(), remainingPercent: 100 };
+  await restarted.tick();
+  assert.equal(status(restarted, row).state, "pending");
+  assert.deepEqual(starts, []);
+  writeFileSync(policy, "");
+  await restarted.tick();
+  await restarted.tick();
+  assert.equal(status(restarted, row).state, "started");
+  assert.deepEqual(starts, [{ request: row.request, id: row.id }]);
+  restarted.close();
 });

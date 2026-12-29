@@ -44,6 +44,8 @@ and resumed consumers. No fake completion or uncertain-input replay. Update
 the manifest/checklist with exact evidence and explicit gaps. Frontend-only
 publication uses a new paired release plus atomic pointer, not an in-place
 directory overwrite. Native provider end-to-end QA is separate from mocks.
+See [task scheduling state and owner admission](VK_TASK_SCHEDULING.md) when
+preparing the frontend service and its rollback package.
 
 Before every frontend publication, resolve the current public pointer and its
 artifact/source snapshot. Run `scripts/deployment/check_frontend_preservation.py`

@@ -1,5 +1,8 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { readObservation } from "./vk-frontend-codex-usage.mjs";
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -57,9 +60,34 @@ async function api(path, data, key) {
   return result.data;
 }
 
+const runFile = promisify(execFile);
+
+// Use the same owner admission check as the native wrapper. A scheduled
+// workspace has no existing identity and cannot inherit priority exemptions.
+export function reserveAdmission(helper) {
+  return async () => {
+    if (!isAbsolute(helper)) return false;
+    try {
+      const { stdout } = await runFile(
+        "/usr/bin/python3",
+        ["-I", "-B", helper, "admit"],
+        { env: {}, timeout: 9_000, maxBuffer: 1024, killSignal: "SIGKILL" },
+      );
+      return stdout === "allow\n";
+    } catch {
+      return false;
+    }
+  };
+}
+
 // Only this frontend's private SQLite file is opened here. Vibe owns workspace
 // creation, launch receipts, routing, capacity admission and queued first turns.
-export function openScheduler(file, read = readObservation, call = api) {
+export function openScheduler(
+  file,
+  read = readObservation,
+  call = api,
+  admit = async () => true,
+) {
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA busy_timeout=1500;
@@ -139,34 +167,38 @@ export function openScheduler(file, read = readObservation, call = api) {
     });
   }
 
-  function claim(observation) {
-    return transaction(() => {
-      const now = Date.now();
-      const { observedAt, expiresAt, account, remainingPercent } = observation;
-      if (
-        !timestamp(observedAt) ||
-        observedAt > now ||
-        now - observedAt >= 60_000 ||
-        !timestamp(expiresAt) ||
-        expiresAt <= now ||
-        !Number.isFinite(remainingPercent) ||
-        remainingPercent < 0 ||
-        remainingPercent > 100
-      )
-        return null;
-      const job = db
-        .prepare(
-          `SELECT id,request FROM jobs
+  function eligible(observation) {
+    const now = Date.now();
+    const { observedAt, expiresAt, account, remainingPercent } = observation;
+    if (
+      !timestamp(observedAt) ||
+      observedAt > now ||
+      now - observedAt >= 60_000 ||
+      !timestamp(expiresAt) ||
+      expiresAt <= now ||
+      !Number.isFinite(remainingPercent) ||
+      remainingPercent < 0 ||
+      remainingPercent > 100
+    )
+      return null;
+    return db
+      .prepare(
+        `SELECT id,request FROM jobs
         WHERE state='pending' AND due_at<=? AND account=? AND threshold<?
           AND ? > (SELECT used FROM readings WHERE account=?)
         ORDER BY due_at,rowid LIMIT 1`,
-        )
-        .get(now, account, remainingPercent, observedAt, account);
+      )
+      .get(now, account, remainingPercent, observedAt, account);
+  }
+
+  function claim(observation) {
+    return transaction(() => {
+      const job = eligible(observation);
       if (!job) return null;
-      consume.run(account, observedAt);
+      consume.run(observation.account, observation.observedAt);
       db.prepare(
         "UPDATE jobs SET state='dispatching',claimed_at=? WHERE id=?",
-      ).run(now, job.id);
+      ).run(Date.now(), job.id);
       return job;
     });
   }
@@ -185,8 +217,11 @@ export function openScheduler(file, read = readObservation, call = api) {
     running = true;
     try {
       const observation = await read();
-      if (!observation) return;
+      if (!observation || !eligible(observation)) return;
       await call("/health");
+      // A hold leaves the request, its ID and the usage reading unclaimed.
+      // The native wrapper checks again at provider startup.
+      if (!(await admit())) return;
       const job = claim(observation);
       if (!job) return;
       let workspaceId = null;
@@ -230,7 +265,13 @@ export function openScheduler(file, read = readObservation, call = api) {
 }
 
 export function startUsageScheduler(file) {
-  const scheduler = openScheduler(file);
+  const helper = process.env.VK_USAGE_SCHEDULE_ADMISSION_HELPER;
+  const scheduler = openScheduler(
+    file,
+    readObservation,
+    api,
+    helper === undefined ? undefined : reserveAdmission(helper),
+  );
   const poll = () =>
     scheduler
       .tick()

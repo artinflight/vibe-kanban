@@ -167,6 +167,7 @@ impl Codex {
             .map(|value| serde_json::from_str::<crate::routing::RoutingDecision>(value))
             .transpose()?;
         if matches!(command, CodexSlashCommand::Goal { .. }) {
+            Self::add_graph_context(&mut thread_start_params, env, None);
             Self::prepare_delegation(&mut thread_start_params, routing.as_ref(), env);
         }
         let child_params = thread_start_params.clone();

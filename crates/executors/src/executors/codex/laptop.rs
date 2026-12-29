@@ -8,7 +8,7 @@ use super::*;
 pub struct Pilot {
     project: Uuid,
     repository: String,
-    commit: String,
+    pub(super) commit: String,
     account_fingerprint: String,
     bridge: PathBuf,
 }

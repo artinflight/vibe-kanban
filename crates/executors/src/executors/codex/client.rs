@@ -2699,7 +2699,15 @@ impl JsonRpcCallbacks for AppServerClient {
             && let Some(run) = self.graphify.get()
             && let Some(params) = &notification.params
             && let Some(thread) = params["threadId"].as_str()
-            && self.thread_id.lock().await.as_deref() == Some(thread)
+            && let Some(turn) = params["turnId"].as_str()
+            && self
+                .thread_id
+                .try_lock()
+                .is_ok_and(|id| id.as_deref() == Some(thread))
+            && self
+                .current_turn_id
+                .try_lock()
+                .is_ok_and(|id| id.as_deref() == Some(turn))
         {
             run.observe(params, self.resolved_model.get());
         }

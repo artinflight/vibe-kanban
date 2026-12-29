@@ -49,6 +49,7 @@ export interface GraphifyStatus {
     avg_cached: number | null;
     bytes: number;
   }[];
+  comparisons: { model: string; tasks: number; difference: number }[];
   lookups: number;
 }
 

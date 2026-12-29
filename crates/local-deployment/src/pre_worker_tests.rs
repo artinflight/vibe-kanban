@@ -182,16 +182,31 @@ async fn startup_refuses_owner_or_queue_and_never_falls_through() {
 #[tokio::test]
 async fn pending_start_owns_admission_and_turn_wins_race() {
     let (service, process) = fixture().await;
-    let poll = admission::locked(async {
-        // Spawn outside the task-local reentrant scope.
-        let other=service.clone();
-        let poll=tokio::spawn(async move {pre_worker::poll(&other).await});
-        tokio::task::yield_now().await;
-        assert!(!poll.is_finished());
-        sqlx::query("INSERT INTO coding_agent_turns(id,execution_process_id,prompt) VALUES(randomblob(16),?,'active')")
-            .bind(process.id).execute(&service.db.pool).await.unwrap();
-        poll
-    }).await;
+    let (start, ready) = tokio::sync::oneshot::channel();
+    let other = service.clone();
+    let mut poll = tokio::spawn(async move {
+        ready.await.unwrap();
+        pre_worker::poll(&other).await
+    });
+    admission::locked(async {
+        start.send(()).unwrap();
+        // A separate task cannot inherit the reentrant lock. Keep its handle
+        // alive across the timeout so it rechecks SQLite after we release it.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut poll)
+                .await
+                .is_err()
+        );
+        sqlx::query(
+            "INSERT INTO coding_agent_turns(id,execution_process_id,prompt)
+             VALUES(randomblob(16),?,'active')",
+        )
+        .bind(process.id)
+        .execute(&service.db.pool)
+        .await
+        .unwrap();
+    })
+    .await;
     poll.await.unwrap().unwrap();
     pre_worker::poll(&service).await.unwrap();
     check(&service, "running").await;

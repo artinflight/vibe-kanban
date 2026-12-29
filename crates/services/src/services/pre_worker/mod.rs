@@ -2,6 +2,8 @@
 //! Every native start holds admission::owner through the awaited coding-turn
 //! insert, Git admission, spawn and child registration. The missing prerequisite
 //! is positive evidence only behind that same lock and the late-insert fence.
+use chrono::{DateTime, Utc};
+use db::models::execution_process::{ExecutionProcess, ExecutionProcessStatus};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -24,7 +26,7 @@ const CANDIDATES: &str = "
       AND NOT EXISTS (SELECT 1 FROM coding_agent_turns WHERE execution_process_id=e.id)
       AND (?1 IS NULL OR e.id=?1)";
 
-async fn record(pool: &SqlitePool, c: &Candidate) -> Result<bool, sqlx::Error> {
+async fn record(pool: &SqlitePool, c: &Candidate) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let claimed = sqlx::query(include_str!("claim.sql"))
         .bind(c.execution)
@@ -35,25 +37,25 @@ async fn record(pool: &SqlitePool, c: &Candidate) -> Result<bool, sqlx::Error> {
         .await?;
     if claimed.rows_affected() != 1 {
         tx.rollback().await?;
-        return Ok(false);
+        return Ok(None);
     }
-    let changed = sqlx::query(
+    let changed = sqlx::query_scalar::<_, DateTime<Utc>>(
         "UPDATE execution_processes SET status='failed',
-         updated_at=datetime('now','subsec'), completed_at=datetime('now','subsec')
+         completed_at=(SELECT recorded_at FROM pre_worker_failures WHERE execution_id=execution_processes.id)
          WHERE id=? AND session_id=? AND created_at=? AND status='running' AND dropped=0
-           AND completed_at IS NULL AND exit_code IS NULL",
+           AND completed_at IS NULL AND exit_code IS NULL RETURNING completed_at",
     )
     .bind(c.execution)
     .bind(c.session)
     .bind(&c.created)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if changed.rows_affected() != 1 {
+    if changed.is_some() {
+        tx.commit().await?;
+    } else {
         tx.rollback().await?;
-        return Ok(false);
     }
-    tx.commit().await?;
-    Ok(true)
+    Ok(changed)
 }
 
 /// Return whether this belongs to the guarded path, including a held case.
@@ -92,17 +94,27 @@ async fn reconcile<C: ContainerService + ?Sized>(
     container: &C,
     c: &Candidate,
 ) -> Result<(), sqlx::Error> {
-    admission::owner(c.workspace, async {
+    let completed = admission::owner(c.workspace, async {
         if executors::workspace_admission::running_jobs(c.workspace) != Ok(false)
             || !container.worker_absence_verified(c.execution, c.session).await
         {
             tracing::warn!(execution=%c.execution, "Worker or queue ownership unverified; leave execution alone");
-        } else if record(&container.db().pool, c).await? {
-            tracing::warn!(execution=%c.execution, session=%c.session,
-                "Launch failed before worker start. Original request retained for review, no replay");
-        } else {
-            tracing::info!(execution=%c.execution, "Admission changed or evidence incomplete. Review input and ownership before retrying");
+            return Ok(None);
         }
-        Ok(())
-    }).await
+        record(&container.db().pool, c).await
+    }).await?;
+    if let Some(at) = completed {
+        tracing::warn!(execution=%c.execution, session=%c.session,
+            "Launch failed before worker start. Original request retained for review, no replay");
+        ExecutionProcess::observe_completion(
+            &container.db().pool,
+            c.execution,
+            ExecutionProcessStatus::Failed,
+            Some(at),
+        )
+        .await;
+    } else {
+        tracing::info!(execution=%c.execution, "Admission changed or evidence incomplete. Review input and ownership before retrying");
+    }
+    Ok(())
 }

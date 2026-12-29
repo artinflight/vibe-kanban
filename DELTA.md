@@ -3812,3 +3812,10 @@ Verify the reviewed admission and immediate replacement on every ordinary
 follow-up. Hold throughout active work and on incomplete completion evidence.
 Keep the original publication gate. The embedded Git move and resume changes
 remain staged for a separately authorized backend rollout.
+
+## 2026-12-29 — Interrupted follow-up before worker creation
+
+Use the existing admission lock and pending-work poller to verify missing
+worker starts. Keep the input and original Git evidence intact. See the
+[rollout and receipt checks](scripts/dot-connector/followup-recovery/README.md#interrupted-follow-up-before-worker-launch).
+The new migration and server require a separately approved rollout.

@@ -17,6 +17,7 @@ pub mod notification;
 pub mod oauth_credentials;
 pub mod original_worker;
 pub mod pr_monitor;
+pub mod pre_worker;
 pub mod provider_admission;
 pub mod provider_failover;
 pub mod provider_receipts;

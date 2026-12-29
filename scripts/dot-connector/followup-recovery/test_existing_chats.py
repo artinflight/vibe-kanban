@@ -172,6 +172,33 @@ class ExistingChat(unittest.TestCase):
                     self.assertEqual(client.recv(64), boundary.fingerprint(sorted([self.workspace, self.actual]))
                                      + boundary.fingerprint([]))
 
+    def test_pre_worker_failure_keeps_prior_git_owner_for_ordinary_input_only(self):
+        self.db.executescript("""
+            CREATE TABLE pre_worker_failures(execution_id,session_id,workspace_id,input_id,started_at,recorded_at);
+            CREATE TABLE execution_process_logs(execution_id);
+            UPDATE execution_processes SET created_at='2025-01-01',started_at='2025-01-01',completed_at='2025-01-02';
+        """)
+        orphan = str(uuid.uuid4())
+        self.db.execute("""INSERT INTO execution_processes VALUES(?,?,'failed',NULL,0,
+                        '2025-01-04','2025-01-03','codingagent','2025-01-03')""", (key(orphan), key(SID)))
+        self.db.execute("""INSERT INTO execution_process_repo_states SELECT ?,repo_id,
+                        after_head_commit,NULL,'2025-01-03','2025-01-03' FROM execution_process_repo_states""",
+                        (key(orphan),))
+        self.db.execute("INSERT INTO pre_worker_failures VALUES(?,?,?,?,'2025-01-03','2025-01-04')",
+                        (key(orphan), key(SID), key(WID), key(INPUT)))
+        row = dict(execution_id=orphan,session_id=SID,input_id=INPUT,recorded_at='2025-01-04',
+                   reason='failed_before_worker_start')
+        def owner(ordinary=True, receipt=row):
+            return boundary.owner_rows(self.db, WID, SID, orphan, ordinary=ordinary, receipts=[receipt])
+        self.assertEqual(owner()[0], key(EID))
+        with self.assertRaises(check.Hold):
+            owner(False)
+        with self.assertRaises(check.Hold):
+            owner(receipt=dict(row,input_id=EID))
+        self.db.execute("UPDATE execution_process_repo_states SET before_head_commit='different' WHERE execution_process_id=?", (key(orphan),))
+        with self.assertRaises(check.Hold):
+            owner()
+
     def test_normal_send_binds_once_and_preserves_old_inputs(self):
         self.send()
         self.send()

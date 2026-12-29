@@ -3,6 +3,7 @@
 Only accepts Vibe IDs. Does not accept prompts, launch arguments, paths,
 provider settings or native thread IDs from the request.
 """
+import http.client
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ SERVER_EVENTS = set("""
     completed queued recovered waiting_capacity dispatched claimed duplicate
     skipped_stale skipped_archived skipped_capacity skipped_binding skipped_disabled
     skipped_executor skipped_running goal_not_complete paused_goal_changed turn_mismatch changed_during_sample
+    unverified_origin
     stored no_prediction store_error stale_result
     lookup_draft lookup_pending lookup_hit lookup_empty lookup_busy
     lookup_invalid lookup_cancelled helper_error helper_timeout unit_failed
@@ -125,6 +127,7 @@ class Diagnostics:
                     WHERE id=? AND session_id=? AND run_reason='codingagent'""",
                     (execution.bytes, session.bytes)).fetchone():
                 self.write(session, execution, view, events)
+                return session.bytes, execution.bytes, view, events
         except (ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
             pass
 
@@ -212,26 +215,73 @@ def source(db, session, execution):
     return row
 
 
-def capacity(preflight=False):
+def owns_legacy_thread(db, session, execution, thread):
+    # A follow-up can name a thread even when Vibe never started it. Require
+    # the original recorded binding in this session as independent evidence.
+    return bool(db.execute("""
+        SELECT 1 FROM execution_processes e
+        JOIN execution_processes original ON original.session_id=e.session_id
+        JOIN coding_agent_turns t ON t.execution_process_id=original.id
+        WHERE e.id=? AND e.session_id=? AND e.dropped=0
+          AND json_extract(e.executor_action,'$.typ.type')='CodingAgentFollowUpRequest'
+          AND json_extract(e.executor_action,'$.typ.session_id')=?
+          AND original.created_at < e.created_at AND original.dropped=0
+          AND original.run_reason='codingagent' AND original.status='completed'
+          AND json_extract(original.executor_action,'$.typ.type')='CodingAgentInitialRequest'
+          AND json_extract(original.executor_action,'$.typ.executor_config.executor')='CODEX'
+          AND t.agent_session_id=? LIMIT 1
+    """, (execution.bytes, session.bytes, thread, thread)).fetchone())
+
+
+def backend_allows_prediction_slot(port):
+    # Ask the local writer directly. An older backend may inherit a new
+    # setting on rollback without understanding separate admission.
+    if not port.isdigit() or not 0 < int(port) <= 65535:
+        return False
+    conn = http.client.HTTPConnection('127.0.0.1', int(port), timeout=0.5)
+    try:
+        conn.request('GET', '/api/health')
+        response = conn.getresponse()
+        return response.status == 200 and response.getheader('X-VK-Composer-Capacity') == '1'
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def capacity(preflight=False, *, admitted=False, dispatching=False):
     def system(*args):
         return subprocess.check_output(['systemctl', '--user', *args], timeout=1, text=True)
     units = system('list-units', 'vk-exec-codex-*.service', '--state=running',
                    '--no-legend', '--no-pager', '--plain').splitlines()
-    # The same unit pattern as Vibe admission. Include ourselves, reserve
-    # foreground headroom and skip if systemd cannot confirm containment.
-    if preflight:
-        check(len(units) < 7)
-    else:
-        check(any(line.split()[0] == UNIT for line in units) and len(units) <= 7)
+    # Both modes use one fixed unit. Never let a second sampler start, or
+    # allow the generator to work without its own counted unit.
+    samplers = sum(line.split()[0] == UNIT for line in units if line.strip())
+    check(samplers == (0 if preflight else 1))
+    workspaces = len(units) - samplers
+    check(workspaces <= 8)
     pid = int(system('show', 'vibe-kanban-native-review-20261015', '-p', 'MainPID', '--value'))
     check(pid > 1)
     # Only compare the writer's deployment guards. Never copy its environment.
     keys = {b'VK_CODEX_BASE_COMMAND', b'VK_CODEX_MAX_ACTIVE_EXECUTIONS', b'CODEX_HOME',
+            b'VK_CODEX_MAX_ACTIVE_PREDICTIONS', b'VK_USE_SYSTEMD_RUN', b'BACKEND_PORT',
             b'VK_DISABLE_CODEX_EXECUTIONS', b'VK_LAB_DISABLE_CODEX_EXECUTIONS'}
     guards = {key: val for raw in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
               for key, _, val in [raw.partition(b'=')] if key in keys and val}
+    budget = guards.pop(b'VK_CODEX_MAX_ACTIVE_PREDICTIONS', None)
+    systemd = guards.pop(b'VK_USE_SYSTEMD_RUN', None)
+    port = guards.pop(b'BACKEND_PORT', b'')
     check(guards == {b'VK_CODEX_BASE_COMMAND': bytes(LAUNCHER), b'CODEX_HOME': bytes(CODEX),
                      b'VK_CODEX_MAX_ACTIVE_EXECUTIONS': b'8'})
+    check(budget in (None, b'0', b'1'))
+    # Shared admission reserves the last slot for a foreground job. An
+    # admitted sample may finish after that job starts.
+    if workspaces <= (7 if admitted and not preflight else 6):
+        return
+    # Release probes also use capacity(preflight=True). Only the monitor
+    # dispatching the fixed unit may request the additional reservation.
+    check(not preflight or dispatching)
+    check(budget == b'1' and systemd == b'1' and backend_allows_prediction_slot(port))
 
 
 def launch(work):
@@ -320,7 +370,7 @@ class Client:
                 return msg['result']
 
 
-def suggest(rpc, binding, recheck):
+def suggest(rpc, binding, recheck, *, legacy_owner=None):
     thread, start, end = binding
     init = rpc.call('initialize', clientInfo=dict(name='vk_composer', version='1'),
                     capabilities=dict(experimentalApi=True))
@@ -331,9 +381,12 @@ def suggest(rpc, binding, recheck):
     check(all(s.get('enabled') is False for s in (config.get('mcp_servers') or {}).values()))
     check(all(config['features'].get(k) is False for k in ('view_image','shell_tool','hooks','plugins','multi_agent')))
     meta = rpc.call('thread/read', threadId=thread, includeTurns=False)['thread']
-    check(meta['id'] == thread and meta['originator'] == 'vibe-codex-executor'
+    check(meta['id'] == thread
           and meta['modelProvider'] == 'openai' and not meta.get('parentThreadId')
           and not meta.get('attachedToThreadId') and not meta.get('ephemeral'))
+    if meta['originator'] != 'vibe-codex-executor':
+        if meta['originator'] != 'codex-tui' or not legacy_owner or not legacy_owner():
+            raise Rejected('unverified_origin')
     model = meta['model']
     check(re.fullmatch(r'gpt-[a-zA-Z0-9.-]+', model))
     # Goal reads require goals enabled on the app-server. Disable execution
@@ -467,10 +520,11 @@ def generate(db, cache, session, execution):
             raise Rejected('changed_during_sample') from None
 
     def recheck():
-        capacity()
+        capacity(admitted=True)
         check_owner()
 
-    recheck()
+    capacity()
+    check_owner()
     if not claim(cache, session, execution):
         trace.record(session, execution, 'duplicate')
         return 'claimed'
@@ -489,7 +543,9 @@ def generate(db, cache, session, execution):
                 rpc.ids = (session, execution)
                 rpc.check_owner = check_owner
                 try:
-                    text = suggest(rpc, binding, recheck)
+                    text = suggest(rpc, binding, recheck,
+                                   legacy_owner=lambda: owns_legacy_thread(
+                                       db, session, execution, binding[0]))
                 except Exception as exc:
                     if isinstance(exc, Rejected):
                         outcome = str(exc)
@@ -516,7 +572,7 @@ def generate(db, cache, session, execution):
 
 
 def dispatch(session, execution):
-    # Keep the counted foreground capacity and isolation of the original route.
+    # The same fixed unit is counted by both the shared and separate policies.
     return subprocess.Popen([
         '/usr/bin/systemd-run', '--user', '--pipe', '--wait', '--quiet', '--collect',
         '--unit=' + UNIT, f'--property=RuntimeMaxSec={UNIT_BUDGET}', '--property=MemoryMax=1G',
@@ -569,6 +625,48 @@ def allow_concurrent_reads(cache):
     check(cache.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal')
 
 
+class ReaderPriority:
+    """Prefer current readers at dispatch, without claiming or creating work."""
+    def __init__(self):
+        self.readers = {}
+        self.promoted = 0
+
+    def observe(self, frame):
+        if not frame:
+            return
+        session, execution, view, events = frame
+        key = session, execution, view
+        for event in events:
+            if event == 'request':
+                # A visible empty composer repeats a pending lookup about
+                # every ten seconds. Lost cancel events must age out.
+                self.readers.pop(key, None)
+                if len(self.readers) >= 64:
+                    self.readers.pop(next(iter(self.readers)))
+                self.readers[key] = time.monotonic() + 15
+            elif event != 'pending':
+                self.readers.pop(key, None)
+
+    def choose(self, cache):
+        now = time.monotonic()
+        self.readers = {k: v for k, v in self.readers.items() if v > now}
+        rows = cache.execute("""SELECT session,execution FROM predictions
+            WHERE state='waiting' ORDER BY rowid""")
+        oldest = rows.fetchone()
+        if not oldest or not self.readers or self.promoted >= 3:
+            return oldest, False
+        active = {key[:2] for key in self.readers}
+        if oldest not in active:
+            for row in rows:
+                if row in active:
+                    return row, True
+        return oldest, False
+
+    def dispatched(self, promoted):
+        # Reserve every fourth dispatch for queue order under continuous use.
+        self.promoted = self.promoted + 1 if promoted else 0
+
+
 def watch(db, cache):
     import fcntl
     lock = (STORE / 'watch.lock').open('a')
@@ -582,6 +680,7 @@ def watch(db, cache):
         check(status in ('inactive', 'failed'))
         cache.execute("UPDATE predictions SET state='done' WHERE state='started'")
     tracker = Completions(db)
+    priority = ReaderPriority()
     job = None
     print('ready', flush=True)
     buffered = b''
@@ -598,7 +697,7 @@ def watch(db, cache):
             if len(buffered) > 1024:
                 buffered = b''
             for line in lines:
-                trace.ingest(db, line)
+                priority.observe(trace.ingest(db, line))
         if time.monotonic() < next_scan:
             continue
         next_scan = time.monotonic() + 0.8
@@ -618,8 +717,7 @@ def watch(db, cache):
                 # The helper prints a fixed stage only, never the suggestion.
                 print(stage or 'unavailable', flush=True)
                 finish(cache, session, execution)
-            row = cache.execute("""SELECT session,execution FROM predictions
-                WHERE state='waiting' ORDER BY rowid LIMIT 1""").fetchone()
+            row, promoted = priority.choose(cache)
             if not row:
                 continue
             session, execution = map(lambda b: UUID(bytes=b), row)
@@ -630,7 +728,7 @@ def watch(db, cache):
                 cache.execute("DELETE FROM predictions WHERE session=? AND execution=? AND state='waiting'", row)
                 continue
             try:
-                capacity(preflight=True)
+                capacity(preflight=True, dispatching=True)
             except (ValueError, OSError, subprocess.SubprocessError):
                 if deferred != execution:
                     trace.record(session, execution, 'waiting_capacity')
@@ -639,6 +737,7 @@ def watch(db, cache):
             deferred = None
             dispatched = time.monotonic()
             job = dispatch(session, execution)
+            priority.dispatched(promoted)
             trace.record(session, execution, 'dispatched')
         except sqlite3.Error:
             # Do not leave an open transaction on the long-lived connection.

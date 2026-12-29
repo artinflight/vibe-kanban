@@ -37,6 +37,20 @@ class BindingTests(unittest.TestCase):
     def binding(self):
         return source(self.db, self.session, self.execution)
 
+    def test_legacy_followup_needs_original_vibe_binding_in_same_session(self):
+        from composer_sample import owns_legacy_thread
+        later = uuid4()
+        self.db.execute("""INSERT INTO execution_processes SELECT ?,session_id,0,'codingagent',2,
+            started_at,completed_at,status,json_set(executor_action,'$.typ.type',
+            'CodingAgentFollowUpRequest','$.typ.session_id',?) FROM execution_processes""",
+            (later.bytes, self.thread))
+        args = self.db, self.session, later, self.thread
+        self.assertTrue(owns_legacy_thread(*args))
+        self.assertFalse(owns_legacy_thread(self.db, self.session, later, str(uuid4())))
+        self.db.execute("UPDATE execution_processes SET session_id=? WHERE id=?",
+                        (uuid4().bytes, self.execution.bytes))
+        self.assertFalse(owns_legacy_thread(*args))
+
     def test_initial_and_resumed_binding(self):
         self.assertEqual(self.binding()[0], self.thread)
         self.db.execute('UPDATE coding_agent_turns SET agent_session_id=NULL')
@@ -174,6 +188,55 @@ class BindingTests(unittest.TestCase):
             self.assertFalse(claim(cache, *ids))
 
 
+class ReaderPriorityTests(unittest.TestCase):
+    def setUp(self):
+        from composer_sample import ReaderPriority
+        self.queue = ReaderPriority()
+        self.cache = sqlite3.connect(':memory:', isolation_level=None)
+        self.addCleanup(self.cache.close)
+        prepare(self.cache)
+        self.rows = [(uuid4().bytes, uuid4().bytes) for _ in range(6)]
+        self.cache.executemany("INSERT INTO predictions VALUES(?,?,'waiting',NULL)", self.rows)
+
+    def observe(self, row, *events, view='12345678'):
+        self.queue.observe((*row, view, events))
+
+    def test_open_chat_only_promotes_existing_unclaimed_reply(self):
+        self.observe((self.rows[2][0], uuid4().bytes), 'request')
+        self.assertEqual(self.queue.choose(self.cache), (self.rows[0], False))
+        self.observe(self.rows[2], 'request', 'pending')
+        self.assertEqual(self.queue.choose(self.cache), (self.rows[2], True))
+        self.cache.execute("UPDATE predictions SET state='started' WHERE session=?", self.rows[2][:1])
+        self.assertEqual(self.queue.choose(self.cache), (self.rows[0], False))
+        self.assertEqual(self.cache.execute("SELECT count(*) FROM predictions").fetchone()[0], 6)
+
+    def test_multiple_devices_and_lost_cancellation(self):
+        from unittest.mock import patch
+        with patch('composer_sample.time.monotonic', return_value=100) as clock:
+            self.observe(self.rows[3], 'request')
+            self.observe(self.rows[3], 'request', view='abcdef12')
+            self.observe(self.rows[3], 'cancelled')
+            self.assertEqual(self.queue.choose(self.cache), (self.rows[3], True))
+            self.observe(self.rows[3], 'hidden', view='abcdef12')
+            self.assertEqual(self.queue.choose(self.cache), (self.rows[0], False))
+            self.observe(self.rows[2], 'request', 'blocked_draft')
+            self.assertEqual(self.queue.choose(self.cache), (self.rows[0], False))
+            self.observe(self.rows[2], 'request')
+            clock.return_value = 116
+            self.assertEqual(self.queue.choose(self.cache), (self.rows[0], False))
+
+    def test_capacity_hold_does_not_consume_priority_or_starve_older_replies(self):
+        for row in self.rows[1:]:
+            self.observe(row, 'request')
+        for _ in range(20):
+            self.assertEqual(self.queue.choose(self.cache), (self.rows[1], True))
+        for index in [1, 2, 3, 0, 4]:
+            row, promoted = self.queue.choose(self.cache)
+            self.assertEqual(row, self.rows[index])
+            self.queue.dispatched(promoted)
+            self.cache.execute("UPDATE predictions SET state='done' WHERE session=?", row[:1])
+
+
 class ProtocolTests(unittest.TestCase):
     def setUp(self):
         now = int(time.time())
@@ -211,6 +274,26 @@ class ProtocolTests(unittest.TestCase):
     def test_one_sample(self):
         self.assertEqual(suggest(self, self.binding, lambda: None), 'Check the preview.')
         self.assertEqual(self.calls.count('thread/sample'), 1)
+
+    def test_legacy_root_requires_positive_ownership(self):
+        thread = self.responses['thread/read']['thread']
+        thread['originator'] = 'codex-tui'
+        for origin, proof, parent in [('codex-tui', False, None), ('other', True, None),
+                                      ('codex-tui', True, 'parent')]:
+            thread.update(originator=origin, parentThreadId=parent)
+            with self.assertRaises(ValueError):
+                suggest(self, self.binding, lambda: None, legacy_owner=lambda: proof)
+            self.assertNotIn('thread/resume', self.calls)
+        thread.update(originator='codex-tui', parentThreadId=None)
+        self.assertEqual(suggest(self, self.binding, lambda: None, legacy_owner=lambda: True),
+                         'Check the preview.')
+        self.assertEqual(self.calls.count('thread/sample'), 1)
+
+    def test_mismatched_release_cannot_read_thread(self):
+        self.responses['initialize']['userAgent'] = 'codex/incorrect'
+        with self.assertRaises(ValueError):
+            suggest(self, self.binding, lambda: None)
+        self.assertEqual(self.calls, ['initialize'])
 
     def test_paused_goal_is_read_only_and_sampled_once(self):
         goal = {'status': 'paused', 'updatedAt': 123}
@@ -361,6 +444,80 @@ class DiagnosticTests(unittest.TestCase):
                 client.call('thread/resume')
         client.process.stdin.write.assert_not_called()
 
+    def check_capacity(self, count, *, samplers=0, settings=b'', approved=False,
+                       preflight=True, admitted=False, dispatching=True):
+        from unittest.mock import patch
+        m = self.m
+        guards = b'\0'.join((b'VK_CODEX_BASE_COMMAND=' + bytes(m.LAUNCHER),
+                             b'CODEX_HOME=' + bytes(m.CODEX),
+                             b'VK_CODEX_MAX_ACTIVE_EXECUTIONS=8',
+                             b'VK_USE_SYSTEMD_RUN=1', b'BACKEND_PORT=5621', settings))
+        units = '\n'.join([m.UNIT] * samplers + ['other.service'] * count)
+        with patch.object(Path, 'read_bytes', return_value=guards), \
+             patch.object(m.subprocess, 'check_output', side_effect=[units, '123']), \
+             patch.object(m, 'backend_allows_prediction_slot', return_value=approved):
+            m.capacity(preflight=preflight, admitted=admitted, dispatching=dispatching)
+
+    def test_reserved_slot_can_be_used_by_a_foreground_job_after_admission(self):
+        self.check_capacity(6)
+        self.check_capacity(6, samplers=1, preflight=False)
+        self.check_capacity(7, samplers=1, preflight=False, admitted=True)
+        with self.assertRaises(ValueError):
+            self.check_capacity(7)
+        with self.assertRaises(ValueError):
+            self.check_capacity(7, samplers=1, preflight=False)
+        with self.assertRaises(ValueError):
+            self.check_capacity(8, samplers=1, preflight=False, admitted=True)
+
+    def test_separate_budget_is_one_sampler_and_eight_workspaces(self):
+        policy = dict(settings=b'VK_CODEX_MAX_ACTIVE_PREDICTIONS=1', approved=True)
+        with self.assertRaises(ValueError):
+            self.check_capacity(8, dispatching=False, **policy)
+        for n in (0, 6, 7, 8):
+            self.check_capacity(n, **policy)
+            self.check_capacity(n, samplers=1, preflight=False, **policy)
+            self.check_capacity(n, samplers=1, preflight=False, admitted=True, **policy)
+            with self.assertRaises(ValueError):
+                self.check_capacity(n, samplers=1, **policy)
+            for invalid in (0, 2):
+                with self.assertRaises(ValueError):
+                    self.check_capacity(n, samplers=invalid, preflight=False, **policy)
+        with self.assertRaises(ValueError):
+            self.check_capacity(9, **policy)
+        with self.assertRaises(ValueError):
+            self.check_capacity(9, samplers=1, preflight=False, **policy)
+
+    def test_missing_or_revoked_separate_budget_fails_closed(self):
+        setting = b'VK_CODEX_MAX_ACTIVE_PREDICTIONS=1'
+        for settings, approved in [(b'', True), (setting, False),
+                                   (setting + b'0', True),
+                                   (setting + b'\0VK_DISABLE_CODEX_EXECUTIONS=1', True)]:
+            with self.assertRaises(ValueError):
+                self.check_capacity(8, settings=settings, approved=approved)
+            with self.assertRaises(ValueError):
+                self.check_capacity(8, samplers=1, preflight=False, admitted=True,
+                                    settings=settings, approved=approved)
+
+    def test_health_probe_requires_direct_positive_confirmation(self):
+        from unittest.mock import patch
+        m = self.m
+        with patch.object(m.http.client, 'HTTPConnection') as connect:
+            self.assertFalse(m.backend_allows_prediction_slot(b''))
+            self.assertFalse(m.backend_allows_prediction_slot(b'65536'))
+            connect.assert_not_called()
+            conn = connect.return_value
+            response = conn.getresponse.return_value
+            for status, header, expected in [(200, '1', True), (200, None, False),
+                                             (200, '2', False), (302, '1', False)]:
+                response.status = status
+                response.getheader.return_value = header
+                self.assertEqual(m.backend_allows_prediction_slot(b'5621'), expected)
+            connect.assert_called_with('127.0.0.1', 5621, timeout=0.5)
+            conn.request.assert_called_with('GET', '/api/health')
+            conn.request.side_effect = TimeoutError()
+            self.assertFalse(m.backend_allows_prediction_slot(b'5621'))
+            self.assertEqual(conn.close.call_count, 5)
+
     def test_sample_deadline_and_unit_headroom(self):
         from unittest.mock import Mock, patch
         # A slow setup and resume must leave room for Codex's 30s sample.
@@ -379,7 +536,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_timeout_and_rpc_error_are_distinct_and_do_not_record_content(self):
         from unittest.mock import Mock, patch
         m = self.m
-        def fail(rpc, binding, recheck):
+        def fail(rpc, binding, recheck, *, legacy_owner):
             rpc.stage = 'thread/sample'
             raise failure('private reason')
         for failure, reason in [(TimeoutError,'timeout:thread/sample'),(m.RpcError,'rpc_error:thread/sample')]:

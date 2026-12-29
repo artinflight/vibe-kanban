@@ -5,6 +5,7 @@ pub mod goals;
 pub mod jsonrpc;
 mod native_review;
 pub mod normalize_logs;
+mod prediction_capacity;
 #[cfg(any(target_os = "linux", test))]
 mod process_capacity;
 pub mod review;
@@ -143,6 +144,16 @@ fn codex_max_active_executions() -> usize {
         .unwrap_or(DEFAULT_CODEX_MAX_ACTIVE_EXECUTIONS)
 }
 
+pub fn separate_prediction_capacity() -> bool {
+    prediction_capacity::enabled(
+        systemd_run::enabled(),
+        codex_max_active_executions(),
+        std::env::var("VK_CODEX_MAX_ACTIVE_PREDICTIONS")
+            .ok()
+            .as_deref(),
+    )
+}
+
 fn active_codex_execution_count() -> usize {
     if systemd_run::enabled() {
         return std::process::Command::new("systemctl")
@@ -159,12 +170,18 @@ fn active_codex_execution_count() -> usize {
             .ok()
             .filter(|output| output.status.success())
             .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .count()
+                prediction_capacity::workspace_count(
+                    &String::from_utf8_lossy(&output.stdout),
+                    separate_prediction_capacity(),
+                )
             })
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                if separate_prediction_capacity() {
+                    codex_max_active_executions()
+                } else {
+                    0
+                }
+            });
     }
 
     #[cfg(target_os = "linux")]

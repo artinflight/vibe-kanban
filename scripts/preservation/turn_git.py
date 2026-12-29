@@ -566,13 +566,20 @@ class Engine:
             require(len(owners) == 1 and owners[0][0] == b'worktree ' + os.fsencode(new)
                     and not any(v.startswith((b'locked', b'prunable')) for v in owners[0]), invalid)
             binding = dict(id=rid, logical=str(new), common=str(common))
-            require(obligation.get('commits') and obligation.get('source_binding', binding) in
+            # A newly added repository can have an explicit gap and no
+            # captured original at all. Keep that gap sticky. Recording a
+            # new local HEAD must never satisfy the missing original.
+            require(isinstance(obligation.get('commits'), list)
+                    and (obligation['commits'] or obligation.get('unverifiable') is True)
+                    and obligation.get('source_binding', binding) in
                     (binding, dict(binding, logical=str(old))), invalid)
             for commit in obligation['commits']:
                 require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit)
                         and line(new, 'rev-parse', '--verify', commit + '^{commit}') == commit, invalid)
             moves[rid] = dict(previous=str(old), current=str(new), admin=str(admin), branch=branch)
             if previous is not None:
+                if not obligation['commits']:
+                    obligation['missing_original_at_move'] = True
                 require(previous['workspace'] == request['workspace']
                         and previous['turn'] != request['turn'], invalid)
                 obligation['previous_paths'] = sorted(set(obligation.get('previous_paths', []) + [str(old)]))

@@ -584,6 +584,23 @@ else: sys.exit(1)
         with self.assertRaises(m.Blocked):
             self.engine.observe_finished(correct)
 
+    def test_rename_captures_new_head_but_never_heals_missing_original(self):
+        request, _, prior = self.moved_request()
+        data = m.read_json(prior)
+        data['obligations']['repo'].update(unverifiable=True, commits=[])
+        m.atomic_json(prior, data)
+        original = prior.read_bytes()
+        self.assertIn('relocated_capture', self.engine.begin(request))
+        report = self.engine.observe_finished(request)
+        self.assertFalse(report['observation_complete'])
+        self.assertEqual(report['state'], 'blocked')
+        obligation = report['obligations']['repo']
+        self.assertTrue(obligation['unverifiable'])
+        self.assertTrue(obligation['missing_original_at_move'])
+        self.assertEqual(obligation['commits'], [self.base])
+        self.assertEqual(prior.read_bytes(), original)
+        self.assertFalse(self.prfile.exists())
+
     def test_physical_rename_rejects_foreign_common_git_directory(self):
         request, _, _ = self.moved_request()
         request['observation_sources'][0]['path'] = str(self.remote)

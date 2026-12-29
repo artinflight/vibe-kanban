@@ -3835,3 +3835,10 @@ its normal comparisons. Older servers can return an unknown HEAD after a
 three-second timeout. The browser rechecks ownership and retries that read
 once. Missing evidence, a changed checkout and actual conflicts still stop
 the send. The new read never resubmits a prompt.
+
+## December 29 — Interrupted Git observations on existing chats
+
+Recheck [reviewed historical intervals](scripts/dot-connector/followup-recovery/README.md#interrupted-launches-with-a-later-real-turn)
+and live host custody for ordinary Dot follow-ups. Preserve original inputs,
+pending observations and publication holds. Only the standalone connector
+needs to reconnect for this change.

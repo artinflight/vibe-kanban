@@ -61,3 +61,23 @@ the scheduler modules and their routes so acknowledged work stays owned.
 Run `node scripts/deployment/vk-usage-scheduler.test.mjs` with fake workspace
 calls. Follow the frontend preservation and paired publication checks in
 VK_WORKFLOW.md. Only the frontend static service requires a restart.
+
+## Green deployment on 2026-12-29
+
+The live frontend release at 02:05 UTC includes b3dce9d55 over the WakeWatch
+display snapshot with the updated composer helper. The serving release and
+verification receipts are in
+`/mnt/vk-storage/vk-task-scheduling-6af5/autonomous-v4`. The queue lives at
+`/mnt/vk-storage/vk-usage-schedules/queue.sqlite`. Preserve the scheduler
+route, timer, environment setting and this private file on future frontend
+updates. A browser with previously saved usage jobs must reload once to upload
+them. Wait for **Scheduled · Background**. Never recreate a job to migrate it.
+
+Both switches restarted only vk-frontend-static.service. Backend PID 1482340,
+the protected reader and database identity stayed unchanged. The final
+reader accepts bounded mobile control reports up to 1 MiB. A real report
+exceeded the previous 64 KiB limit. Chromium verified fresh usage and the
+status route. Desktop and phone checks covered reminders, selected settings,
+cancellation, legacy migration, closed tabs and single dispatch. The workspace
+API was intercepted during these tests. No real agent run was requested.
+Desktop B readback verified the paired assets and subsequent reader update.

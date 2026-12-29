@@ -1,6 +1,7 @@
 """Exercise real registered worktrees and rollback without a running Vibe."""
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -414,6 +415,59 @@ class ExistingChat(unittest.TestCase):
                         (json.dumps(held), key(EID)))
         return path
 
+    def changed_baseline_history(self):
+        file = self.history(legacy=False)
+        record = json.loads(file.read_bytes())
+        reason = 'reviewed baseline symlink or target tree changed'
+        record.update(reason=reason, admission_failure=reason, repositories=[])
+        head = record['obligations'][RID]['commits'][0]
+        file.write_text(json.dumps(record))
+        self.db.execute("UPDATE turn_github_sync SET state='waiting',report=NULL WHERE execution_process_id=?",
+                        (key(EID),))
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=?,after_head_commit=?',
+                        (head, head))
+        self.db.execute('UPDATE workspaces SET container_ref=?', (str(self.serving / self.workspace.name),))
+        return file, boundary.read_ledger(WID, EID)[1], head
+
+    def test_reviewed_interruption_allows_one_ordinary_request_only(self):
+        file, digest, head = self.changed_baseline_history()
+        original = (check.DATABASE.read_bytes(), file.read_bytes())
+        with patch.dict(boundary.INTERRUPTED_ADMISSIONS, {digest: hashlib.sha256(f'{self.eid}:{head}'.encode()).hexdigest()}, clear=True):
+            workspace = self.get('/api/workspaces/' + WID)['data']
+            result = boundary.retained_originals(self.db, workspace, [key(EID)])
+            self.assertFalse(result['observation_repaired'])
+            self.assertEqual(result['turns'][0]['witness'], 'next_start')
+            self.send()
+            self.send()
+        self.post.assert_called_once()
+        self.assertEqual((check.DATABASE.read_bytes(), file.read_bytes()), original)
+
+    def test_changed_baseline_requires_review_and_observed_same_session_successor(self):
+        file, digest, head = self.changed_baseline_history()
+        workspace = self.get('/api/workspaces/' + WID)['data']
+
+        def refuse():
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, workspace, [key(EID)])
+
+        refuse()
+        for witness in [(EID, head), (self.eid, '0' * 40)]:
+            with patch.dict(boundary.INTERRUPTED_ADMISSIONS, {digest: hashlib.sha256(':'.join(witness).encode()).hexdigest()}, clear=True):
+                refuse()
+        with patch.dict(boundary.INTERRUPTED_ADMISSIONS, {digest: hashlib.sha256(f'{self.eid}:{head}'.encode()).hexdigest()}, clear=True):
+            for mutation in ["UPDATE turn_github_sync SET observation_state='pending' WHERE execution_process_id=?",
+                             "UPDATE execution_processes SET session_id=NULL WHERE id=?",
+                             "UPDATE execution_processes SET status='failed' WHERE id=?",
+                             "UPDATE execution_process_repo_states SET before_head_commit='changed' WHERE execution_process_id=?"]:
+                self.db.execute('SAVEPOINT trial')
+                self.db.execute(mutation, (key(self.eid),))
+                refuse()
+                self.db.execute('ROLLBACK TO trial')
+                self.db.execute('RELEASE trial')
+            file.write_bytes(file.read_bytes() + b' ')
+            refuse()
+        self.post.assert_not_called()
+
     def test_old_interrupted_capture_admits_one_new_request_without_changing_history(self):
         file = self.history()
         # Begin at the serving alias so the mock editor route does not
@@ -593,6 +647,42 @@ class ExistingChat(unittest.TestCase):
             json_set(request,'$.turn',?,'$.repositories[0].path',?),'2022-01-01',state,NULL,NULL
             FROM turn_github_sync WHERE execution_process_id=?""", (key(eid), eid, old, key(EID)))
         return previous, anchor
+
+    def test_failed_resume_after_move_requires_original_observed_heads(self):
+        previous, anchor = self.moved_history()
+        path = previous.with_name(EID + '.json')
+        record = json.loads(path.read_text())
+        record.pop('observation_inventory')
+        record.update(admission_failure='unproven linked checkout for original capture', repositories=[])
+        head = record['obligations'][RID]['commits'][0]
+        path.write_text(json.dumps(record))
+        self.db.execute('UPDATE execution_process_repo_states SET before_head_commit=?, after_head_commit=?',
+                        (head, head))
+        self.db.execute("UPDATE execution_processes SET status='failed',exit_code=1 WHERE id=?", (key(EID),))
+        self.db.execute("UPDATE turn_github_sync SET observation_report=json_set(observation_report,"
+                        "'$.reason',?) WHERE execution_process_id=?", (boundary.INVENTORY, key(EID)))
+        self.send()
+        self.post.assert_called_once()
+        previous.write_text(json.dumps(dict(anchor, observation_complete=False)))
+        with self.assertRaises(check.Hold):
+            check.idle_snapshot(self.api, SID, WID)
+
+    def test_reviewed_closed_history_is_bound_to_every_original(self):
+        file = self.history('completed', lag=7)
+        workspace = self.get('/api/workspaces/' + WID)['data']
+        paths = {RID: (self.path, self.serving / self.workspace.name / 'repo')}
+        repos = {RID: (Path(self.repo['path']), self.repo['name'])}
+        digest, _ = boundary.closed_history(self.db, workspace, [key(EID)], paths, repos)
+        review = {hashlib.sha256(key(EID)).hexdigest(): (1, digest)}
+        with patch.dict(boundary.REVIEWED_CAPTURES, review, clear=True):
+            result = boundary.retained_originals(self.db, workspace, [key(EID)])
+            self.assertEqual(result['turns'][0]['witness'], 'reviewed_native_captures')
+            self.assertFalse(result['observation_repaired'])
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, dict(workspace, branch='other'), [key(EID)])
+            file.write_bytes(file.read_bytes() + b' ')
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, workspace, [key(EID)])
 
     def test_renamed_workspace_proves_old_obligation_even_after_new_commit(self):
         previous, anchor = self.moved_history()

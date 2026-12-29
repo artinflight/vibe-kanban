@@ -90,7 +90,23 @@ function GraphifyCard({ repoId }: { repoId: string }) {
               </div>
             ))}
           </div>
-          <p>Recorded graph queries since installation · {data.lookups}</p>
+          <p>Other recorded query hits since installation · {data.lookups}</p>
+          {!!data.delivery?.length && (
+            <>
+              <p className="text-high">Graph delivery over the last 30 days</p>
+              {data.delivery.map((row) => (
+                <p key={row.state}>
+                  {row.state.replaceAll('_', ' ')} · {row.runs} runs ·{' '}
+                  {row.queried} queried · {row.answered} received query results
+                </p>
+              ))}
+              <p className="text-low">
+                Ready means inline relationships or symbols were supplied.
+                Declarations come from unchanged files while indexing catches
+                up. Query counts cover runs that returned a local receipt.
+              </p>
+            </>
+          )}
           {data.runs.length > 0 && (
             <>
               <p className="text-high">Execution usage over the last 30 days</p>
@@ -118,8 +134,8 @@ function GraphifyCard({ repoId }: { repoId: string }) {
               <p className="text-low">
                 Comparisons match initial requests, source snapshots and models.
                 Compare similar tasks on the same model. Codex reports input
-                tokens. Runs can also query the graph directly. Differences
-                alone do not establish savings.
+                tokens. Comparisons exclude known successful direct queries.
+                Differences alone do not establish savings.
               </p>
             </>
           )}

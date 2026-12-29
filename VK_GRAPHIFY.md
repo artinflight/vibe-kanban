@@ -1,8 +1,8 @@
 # Graphify in Vibe
 
-This is a source integration for the external release owner. It does not change the
-running backend, the public frontend, provider profiles, worker admission or the
-production database. Review and qualify it on the release composition before use.
+The external release owner activated the initial integration on December 29.
+The follow-up changes below require a separate release. They do not change
+provider profiles, worker admission or the production database.
 The existing deployment runbook, source preservation gate and restart protocol apply.
 
 ## How it works
@@ -48,6 +48,15 @@ A query during an edit can return no rows. Inline rows are launch-time hints.
 Agents should check current files and query again after changes. Graphify's AST
 coverage varies by language. The worker does not perform semantic document extraction.
 
+The follow-up retries a cold or aging prefetch once during launch preparation.
+It never waits on a query to start the agent. When a snapshot is missing, the
+worker can return two-field declaration hints from byte-identical sources at
+the same relative path in a recent graph of this repository. It rechecks current
+ignore rules and excludes changed files. Relationships and portable hints
+require a complete matching snapshot. Existing graphs gain per-file hashes on
+refresh. Below the free-space floor, verified cached graphs remain usable and
+new installs and extractions stay paused.
+
 Each source file is limited to 2 MiB. A scan over 30,000 eligible files or 160 MiB
 of eligible code is deferred. The worker checks for 3 GiB free disk, runs a
 single parser, and limits Linux address space and CPU time. Twelve recent snapshots
@@ -63,12 +72,20 @@ execution aggregates. No graph contents or prompts are returned by this route.
 
 Compare the same model and comparable tasks over the 30-day window. Inline rows
 mean the launcher supplied graph context. Other runs may still make explicit
-queries. Read-only sandboxes can query without recording a lookup. The input count
+queries. The original counter misses read-only sandbox queries. In the follow-up
+the Linux worker leaves at most two empty markers per execution and repository
+in shared scratch space, one for empty or failed queries and one for results.
+The recorder consumes them at completion. The delivery breakdown counts runs
+with attempts and results, independent of inline rows. It contains no query
+text or paths. A separate scratch namespace, missing execution ID, interrupted
+recorder or older worker may leave usage unobserved. Other successful lookups
+are counted separately when the caller can write to the cache. The input count
 includes cached input. Missing telemetry stays unknown. A multi-repo execution is
 represented in each participating repository, so totals cannot be added across
 repositories. The comparison uses only single-repository
 initial requests with a matching hash of the initial action and source inventory,
-the same model, and observed input on both sides. It reports the mean difference
+the same model, and observed input on both sides. The follow-up excludes known
+successful direct queries from the comparison. It reports the mean difference
 between groups with and without inline rows. No prompt or source bytes are stored
 in the usage records. The figures are observational. To measure attributable savings,
 compare matched isolated runs using the same revision, model, reasoning settings,
@@ -98,6 +115,27 @@ indexing, inline context and persisted metrics. The protocol check found and
 verified a fix for Graphify progress output interfering with JSON framing.
 Live delivery, physical workers, browser acceptance, full workspace tests and the
 release baseline remain separate gates.
+
+## December 29 live audit
+
+The writer started at 20:25 UTC. Through 22:35:39 UTC, 30 completed coding
+executions across seven repositories had 30 distinct matching usage records.
+None had inline graph rows. A read-only check of completed Codex tool events
+identified eight command calls across five executions. One returned six import
+relationships. A later tool call referenced two of those files. The repository
+had no recorded lookup hit. These observations exclude the audit turn and
+its own checks. There were 181,442,715 observed input tokens, including
+177,563,315 cached. No matched comparison established savings.
+
+After a low-space interval, all 59 available Git bases were ready. 54 had
+nodes and the bases covered 9,140 of 10,957 eligible files. Of 77 registered
+bases, 17 paths were absent and one lacked Git metadata. 352 of 361 workspace
+records still showed an earlier low-disk check at the sample time. A health
+record is the last scan result, not proof of current checkout coverage.
+The gateway and backend returned matching status responses for this repository.
+The sample verifies MCP. It provides no evidence of a physical Desktop or
+Laptop agent execution. Recheck all three hosts after release, including
+actual query results and delivery state for completed runs.
 
 ## Verification before rollout
 

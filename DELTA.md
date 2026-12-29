@@ -3851,3 +3851,10 @@ Bound one opt-in read-only session to an atomic issue workflow. Added independen
 Add a per-host Graphify cache and shared execution context with machine-scoped
 status and observed input usage. See [Graphify](VK_GRAPHIFY.md). The external
 agent retains deployment and restart ownership.
+
+## December 29 — Graphify turn audit
+
+Verified a real agent lookup that the deployed counter missed. Added per-turn
+delivery and Linux query receipts, low-space cache reuse, a bounded preflight
+retry and declaration hints from unchanged sources. See the
+[live audit](VK_GRAPHIFY.md#december-29-live-audit) for coverage and limits.

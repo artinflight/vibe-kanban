@@ -3842,3 +3842,9 @@ Recheck [reviewed historical intervals](scripts/dot-connector/followup-recovery/
 and live host custody for ordinary Dot follow-ups. Preserve original inputs,
 pending observations and publication holds. Only the standalone connector
 needs to reconnect for this change.
+
+## December 29 — Graphify source integration
+
+Add a per-host Graphify cache and shared execution context with machine-scoped
+status and observed input usage. See [Graphify](VK_GRAPHIFY.md). The external
+agent retains deployment and restart ownership.

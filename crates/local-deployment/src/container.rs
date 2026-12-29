@@ -1063,6 +1063,7 @@ impl LocalContainerService {
         exit_signal: Option<ExecutorExitSignal>,
         group_id: Option<u32>,
         run_context: Option<crate::run_context::RunContext>,
+        graphify: Option<Arc<executors::graphify::Run>>,
     ) -> JoinHandle<()> {
         let exec_id = *exec_id;
         let child_store = self.child_store.clone();
@@ -1137,6 +1138,9 @@ impl LocalContainerService {
                 Err(_) => (None, ExecutionProcessStatus::Failed),
             };
 
+            if let Some(graph) = graphify {
+                graph.finish();
+            }
             // Observe before commit/cleanup/follow-up can change instruction files.
             if let Some(context) = run_context {
                 let _ = tokio::task::spawn_blocking(move || context.finish()).await;
@@ -2980,6 +2984,21 @@ impl ContainerService for LocalContainerService {
                 "action":"refresh_exact_owner_checkpoint", "provider_started":false,"coverage_verified":false
             })));
         }
+        let graphify = executors::graphify::Run::start(
+            execution_process.id,
+            executor_action,
+            repos
+                .iter()
+                .filter_map(|r| {
+                    executors::graphify::Checkout::workspace(
+                        r.id,
+                        workspace.id,
+                        &current_dir,
+                        &r.name,
+                    )
+                })
+                .collect(),
+        );
         let observed_interactive = paid_owner
             && self.observed_interactive_start(
                 workspace.id,
@@ -3261,6 +3280,9 @@ impl ContainerService for LocalContainerService {
         )
         .map_err(|e| ContainerError::Other(anyhow!(e)))?;
 
+        if !fixed_launch && env.original_worker.is_none() {
+            env.graphify = graphify;
+        }
         pending.disarm();
         // Create the child and stream, add to execution tracker with timeout
         let mut spawned = tokio::time::timeout(
@@ -3319,6 +3341,7 @@ impl ContainerService for LocalContainerService {
             spawned.exit_signal,
             group_id,
             run_context,
+            env.graphify,
         );
         self.add_exit_monitor_handle(execution_process.id, hn).await;
 

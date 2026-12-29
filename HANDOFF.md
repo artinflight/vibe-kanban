@@ -1,3 +1,11 @@
+# Graphify source handoff
+
+The backend embeds the Graphify worker and wheel lock. Include both in release
+source inventories. The repository settings card needs the matching frontend.
+[Integration notes](VK_GRAPHIFY.md) cover storage, first-run dependencies, metrics,
+test scope and pre-deployment checks. No restart, deployment, provider turn,
+worker queue change or production migration was performed.
+
 # Native continuation
 
 The composer helper runs per sample. The executor and embedded Git observer

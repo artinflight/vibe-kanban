@@ -401,6 +401,44 @@ impl Deployment for LocalDeployment {
         }
         self.container
             .spawn_github_sync_worker(self.shutdown.clone());
+        if executors::graphify::ENABLED {
+            tokio::spawn(executors::graphify::serve(self.shutdown.clone()));
+            let shutdown = self.shutdown.clone();
+            let pool = self.db.pool.clone();
+            tokio::spawn(async move {
+                use executors::graphify::{Checkout, enqueue};
+                // Do not compete with startup, or materialize archived worktrees.
+                let mut delay = 5;
+                loop {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(delay)) => {}
+                    }
+                    delay = 900;
+                    if let Ok(repos) = db::models::repo::Repo::list_all(&pool).await {
+                        for repo in repos {
+                            enqueue(Checkout::base(repo.id, repo.path), false);
+                        }
+                    }
+                    let trees = sqlx::query_as::<_, (Uuid,Uuid,String,String)>(
+                        "SELECT r.id,w.id,w.container_ref,r.name FROM workspaces w
+                         JOIN workspace_repos wr ON wr.workspace_id=w.id
+                         JOIN repos r ON r.id=wr.repo_id
+                         WHERE w.container_ref IS NOT NULL AND NOT w.archived AND NOT w.worktree_deleted
+                         ORDER BY w.updated_at DESC"
+                    ).fetch_all(&pool).await;
+                    if let Ok(trees) = trees {
+                        for (repo, workspace, root, name) in trees {
+                            if let Some(job) =
+                                Checkout::workspace(repo, workspace, root.as_ref(), &name)
+                            {
+                                enqueue(job, false);
+                            }
+                        }
+                    }
+                }
+            });
+        }
         if is_pr_monitor_disabled() {
             tracing::info!("PR monitor disabled by VK_DISABLE_PR_MONITOR");
         } else {

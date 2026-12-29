@@ -1167,6 +1167,11 @@ impl Codex {
         routing: Option<&crate::routing::RoutingDecision>,
         env: &ExecutionEnv,
     ) {
+        if let Some(context) = env.graphify.as_ref().and_then(|run| run.guidance()) {
+            let instructions = params.developer_instructions.get_or_insert_default();
+            instructions.push_str("\n\n");
+            instructions.push_str(&context);
+        }
         if routing.is_some_and(|d| d.mode != crate::routing::RoutingMode::Manual)
             && env.capacity.is_none()
         {
@@ -1656,6 +1661,7 @@ impl Codex {
             .and_then(|value| Uuid::parse_str(value).ok());
         let cancel_for_task = cancel.clone();
         let capacity_for_task = effective_env.capacity.clone();
+        let graphify = env.graphify.clone();
         let original_worker_guard = env.original_worker.clone();
 
         tokio::spawn(async move {
@@ -1673,6 +1679,9 @@ impl Codex {
                 commit_reminder_prompt,
                 cancel_for_task.clone(),
             );
+            if let Some(run) = graphify {
+                let _ = client.graphify.set(run);
+            }
             client.enable_native_review();
             if let Some(guard) = original_worker_guard {
                 client.set_original_worker_guard(guard);

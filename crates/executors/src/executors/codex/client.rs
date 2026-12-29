@@ -207,6 +207,7 @@ pub struct AppServerClient {
     completion_reconciliation_sent: AtomicBool,
     capacity_stopped: AtomicBool,
     scheduled_capacity: OnceLock<crate::capacity::PreparedCapacity>,
+    pub(super) graphify: OnceLock<Arc<crate::graphify::Run>>,
     execution_id: OnceLock<Uuid>,
 }
 
@@ -555,6 +556,7 @@ impl AppServerClient {
             completion_reconciliation_sent: AtomicBool::new(false),
             capacity_stopped: AtomicBool::new(false),
             scheduled_capacity: OnceLock::new(),
+            graphify: OnceLock::new(),
             execution_id: OnceLock::new(),
         });
         let _ = client.self_ref.set(Arc::downgrade(&client));
@@ -2643,6 +2645,14 @@ impl JsonRpcCallbacks for AppServerClient {
         raw: &str,
         notification: JSONRPCNotification,
     ) -> Result<bool, ExecutorError> {
+        if notification.method == "thread/tokenUsage/updated"
+            && let Some(run) = self.graphify.get()
+            && let Some(params) = &notification.params
+            && let Some(thread) = params["threadId"].as_str()
+            && self.thread_id.lock().await.as_deref() == Some(thread)
+        {
+            run.observe(params, self.resolved_model.get());
+        }
         // Dormant unless the trusted existing host explicitly binds this execution.
         // Capture rate windows before the normal raw-log suppression; preserve all
         // existing retry/approval/routing behavior. Observability cannot launch work.

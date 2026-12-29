@@ -1,3 +1,10 @@
+# Graphify integration
+
+Branch `vk/6552-vk-graphify-inte` starts at fork/staging `5a24d9819`.
+Add host-local graph maintenance, agent context and per-machine repository health
+and usage. Preserve admission and exact execution receipts. See [Graphify](VK_GRAPHIFY.md).
+Cutover and frontend publication remain separate.
+
 # Existing conversations
 
 Give native sends priority over speculative composer predictions. Preserve

@@ -249,6 +249,7 @@ impl ContainerService for FixtureContainer {
         workspace: &Workspace,
         process: &ExecutionProcess,
         action: &ExecutorAction,
+        _: &mut db::models::execution_process::PendingLaunch,
     ) -> Result<(), ContainerError> {
         if let ExecutorActionType::ScriptRequest(request) = action.typ() {
             use executors::actions::Executable;

@@ -195,6 +195,7 @@ impl ContainerService for FixtureContainer {
         _: &Workspace,
         process: &ExecutionProcess,
         action: &ExecutorAction,
+        _: &mut db::models::execution_process::PendingLaunch,
     ) -> Result<(), ContainerError> {
         // The real production default start has already run capacity/routing,
         // persistence, receipt binding, repository and coding-turn creation.

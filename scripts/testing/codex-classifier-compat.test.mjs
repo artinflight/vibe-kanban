@@ -59,3 +59,25 @@ test('ordinary execution and native identity/settings/usage frames are unchanged
     }
   }
 });
+
+test('classifier translates only the legacy disabled image flag before spawn', () => {
+  const args = [...classifierArgs, '-c', 'tools.view_image=false'];
+  assert.equal(classifierInvocation(args), true);
+  assert.deepEqual(args, [...classifierArgs, '-c', 'features.view_image=false']);
+  assert.equal(classifierInvocation(args), true);
+  assert.deepEqual(args, [...classifierArgs, '-c', 'features.view_image=false']);
+  const normal = ['app-server', '-c', 'tools.view_image=false'];
+  assert.equal(classifierInvocation(normal), false);
+  assert.deepEqual(normal, ['app-server', '-c', 'tools.view_image=false']);
+});
+
+test('conflicting, duplicated and enabled legacy settings cannot enable tools', () => {
+  for (const flags of [
+    ['tools.view_image=true'],
+    ['tools.view_image=false', 'features.view_image=true'],
+    ['tools.view_image=true', 'tools.view_image=false'],
+  ]) {
+    const args = [...classifierArgs, ...flags.flatMap((f) => ['-c', f])];
+    assert.throws(() => classifierInvocation(args), /Conflicting/);
+  }
+});

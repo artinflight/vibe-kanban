@@ -45,7 +45,10 @@ function GraphifyCard({ repoId }: { repoId: string }) {
   const client = useSettingsMachineClient();
   const { data, isPending } = useQuery({
     queryKey: [...(client?.queryScopeKey ?? []), 'graphify', repoId],
-    queryFn: () => client!.getGraphifyStatus(repoId),
+    queryFn: () => {
+      if (!client) throw new Error('Machine client is required');
+      return client.getGraphifyStatus(repoId);
+    },
     enabled: !!client,
     retry: false,
     refetchInterval: 30000,
@@ -87,7 +90,7 @@ function GraphifyCard({ repoId }: { repoId: string }) {
               </div>
             ))}
           </div>
-          <p>Successful graph queries since installation · {data.lookups}</p>
+          <p>Recorded graph queries since installation · {data.lookups}</p>
           {data.runs.length > 0 && (
             <>
               <p className="text-high">Execution usage over the last 30 days</p>
@@ -105,7 +108,15 @@ function GraphifyCard({ repoId }: { repoId: string }) {
                   </p>
                 </div>
               ))}
+              {data.comparisons.map(({ model, tasks, difference }) => (
+                <p key={model} className="text-high">
+                  {model} · {tasks} matched tasks · inline graph runs averaged{' '}
+                  {Math.abs(difference).toLocaleString()}{' '}
+                  {difference < 0 ? 'more' : 'fewer'} input tokens
+                </p>
+              ))}
               <p className="text-low">
+                Comparisons match initial requests, source snapshots and models.
                 Compare similar tasks on the same model. Codex reports input
                 tokens. Runs can also query the graph directly. Differences
                 alone do not establish savings.

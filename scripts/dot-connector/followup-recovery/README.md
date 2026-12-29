@@ -103,6 +103,14 @@ a digest merely to get past a hold. A successful check permits only ordinary
 input after fresh admission. No history rewrite, branch correction, replay or
 publication follows from it.
 
+A delayed native capture after a reviewed move can inherit the same local
+evidence only across an uninterrupted sequence of completed turns. Check
+every workspace execution from the reviewed endpoint, including other
+sessions and dropped turns. Require the same session, exact inherited
+obligations, inventory, unchanged before and after heads, and no overlap.
+Keep the normal successor or current branch and reflog checks. An old empty
+obligation remains empty and unverified. Never fill it from a later head.
+
 The reviewed dispatch wrapper adds the WakeWatch flag only for its exact
 scheduled session. Ordinary connector calls must carry no such marker.
 

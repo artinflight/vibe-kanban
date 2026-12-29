@@ -418,8 +418,65 @@ def reviewed_interruption(db, execution, session, record, expected, successor, s
         (successor[0], 'completed', sid, 'observed')}, MISSING)
 
 
+def carried_move(db, workspace, chain, session, paths, obligations):
+    """Prove unchanged heads from an independently reviewed move to a late capture."""
+    from followup_binding import when
+    wid = workspace['id']
+    anchor = chain[-1]
+    check.require(len(chain) <= 4096, MISSING)
+    # Check actual writer order, including dropped turns and other sessions.
+    rows = db.execute("""
+        SELECT e.id,e.created_at,e.started_at,e.completed_at,j.observation_state,j.observation_report,
+               e.session_id,e.status,e.dropped,e.run_reason,j.request,j.state,j.report
+        FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        LEFT JOIN turn_github_sync j ON j.execution_process_id=e.id
+        WHERE s.workspace_id=? AND julianday(e.created_at) BETWEEN
+            (SELECT julianday(created_at) FROM execution_processes WHERE id=?) AND
+            (SELECT julianday(created_at) FROM execution_processes WHERE id=?)
+        ORDER BY julianday(e.created_at),e.rowid LIMIT 4097
+    """, (uuid.UUID(wid).bytes, anchor, chain[0])).fetchall()
+    check.require([r[0] for r in rows] == list(reversed(chain)), MISSING)
+    expected = None
+    last = 0
+    for (execution, created, start, end, state, raw, owner, status, dropped, reason,
+         request, job, report) in rows:
+        eid = str(uuid.UUID(bytes=execution))
+        record, digest = read_ledger(wid, eid)
+        if execution == anchor:
+            witness = dict(turn=eid, ledger_sha256=digest)
+        request = json.loads(request)
+        check.require(owner == uuid.UUID(session).bytes and status == 'completed'
+                      and not dropped and reason == 'codingagent'
+                      and request.get('session') == session and request.get('turn') == eid
+                      and request.get('workspace') == wid and request.get('outcome') == 'running'
+                      and request.get('writers_fenced') is False
+                      and inventory_matches(request['repositories'], paths)
+                      and ((job == 'waiting' and report is None)
+                           or (job == 'blocked' and json.loads(report)['reason'] == RETAINED))
+                      and state == 'failed' and json.loads(raw).get('reason') == NO_MATCH
+                      and record.get('state') == 'blocked' and not record.get('observation_complete')
+                      and record.get('session') == session and record.get('reason') == RETAINED
+                      and record.get('admission_failure') == MOVED
+                      and record.get('obligations') == obligations
+                      and inventory_matches(record['observation_inventory'], paths)
+                      and last < when(created) <= when(start) <= when(end), MISSING)
+        heads = {}
+        for rid, before, after, seen, captured in db.execute("""
+                SELECT repo_id,before_head_commit,after_head_commit,created_at,updated_at
+                FROM execution_process_repo_states WHERE execution_process_id=?""", (execution,)):
+            ident = str(uuid.UUID(bytes=rid))
+            check.require(ident not in heads and before and before == after
+                          and 0 <= when(seen) - when(start) <= 5
+                          and when(end) <= when(captured) <= time.time(), MISSING)
+            heads[ident] = before
+            last = max(last, when(captured))
+        check.require(heads.keys() == paths.keys() and (expected is None or heads == expected), MISSING)
+        expected = heads
+    return witness
+
+
 def corroborate(db, workspace, execution, session, start, finish, states, paths,
-                request, originals, report, eligible):
+                request, originals, report, eligible, chain):
     """Separate proof for historical uncertainty, never a replacement observation."""
     from followup_binding import when, git
     wid = workspace['id']
@@ -473,12 +530,17 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
         check.require(len(next_states) == len(states)
                       and {row[0]: row[1] for row in next_states} == {r[0]: r[2] for r in states}
                       and all(0 <= when(r[2]) - when(successor[1]) <= 5 for r in next_states), MISSING)
+    carried = None
+    if (chain and report.get('reason') == NO_MATCH and record.get('admission_failure') == MOVED
+            and any(o.get('unverifiable') for o in record['obligations'].values())):
+        carried = carried_move(db, workspace, chain, session, paths, record['obligations'])
     for rid, before, after, end, created in states:
         ident = str(uuid.UUID(bytes=rid))
         obligation = record['obligations'][ident]
         commits = obligation['commits']
         check.require(0 <= when(created) - start <= 5 and when(end) >= finish
-                      and isinstance(commits, list) and commits, MISSING)
+                      and isinstance(commits, list)
+                      and (commits or (carried and obligation.get('unverifiable') is True)), MISSING)
         if Path(obligation['path']) not in paths[ident]:
             # A rename leaves the inherited obligation at its original path.
             # Native states still bind both endpoints to the same repo UUID.
@@ -494,7 +556,8 @@ def corroborate(db, workspace, execution, session, start, finish, states, paths,
                        and before == after and before in commits
                        and inventory_matches(report.get('repositories', []), paths))
             check.require(not legacy and (moved or renamed), MISSING)
-            anchors[ident] = prior_location(db, wid, execution, ident, obligation, paths[ident][0])
+            anchors[ident] = carried or prior_location(
+                db, wid, execution, ident, obligation, paths[ident][0])
         else:
             check.require(before in commits, MISSING)
             if history:
@@ -655,7 +718,7 @@ def retained_originals(db, workspace, failures):
     outcomes = []
     eligible = set()
     reviewed = reviewed_captures(db, workspace, failures, paths, repos, originals)
-    for execution in failures:
+    for index, execution in enumerate(failures):
         if execution in reviewed:
             outcomes.append(dict(execution=str(uuid.UUID(bytes=execution)),
                                  witness='reviewed_native_captures',
@@ -704,7 +767,8 @@ def retained_originals(db, workspace, failures):
         if (row[4] != 'completed' or 'session' not in request or lag > 5
                 or report.get('reason') == HISTORY):
             proof = corroborate(db, workspace, execution, session, when(row[6]), finish,
-                                states, paths, request, originals, report, eligible)
+                                states, paths, request, originals, report, eligible,
+                                failures[index:len(failures) - len(reviewed) + 1] if reviewed else [])
         outcomes.append(dict(execution=eid, session=session, terminal=row[4], observation=row[7],
                              publication=row[8], capture_delay=lag,
                              disposition='originals_retained_observation_unproven',

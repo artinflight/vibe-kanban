@@ -1316,11 +1316,48 @@ impl AppServerClient {
         } else {
             None
         };
-        let request = ClientRequest::ThreadResume {
-            request_id: self.next_request_id(),
-            params,
+        // The composer can be relinquishing this exact thread. Only a
+        // definitive pre-turn refusal permits another resume. Never repeat
+        // turn/start, recover unknown delivery, or replace the native thread.
+        let mut delays = [150, 350, 750, 1250].into_iter();
+        let busy = format!(
+            "thread/resume request failed: thread {} already has an active writer",
+            params.thread_id
+        );
+        let response: ThreadResumeResponse = loop {
+            if self.cancel.is_cancelled() || self.capacity_stopped.load(Ordering::SeqCst) {
+                return Err(ExecutorError::Io(io::Error::other(
+                    "Thread resume cancelled",
+                )));
+            }
+            let request = ClientRequest::ThreadResume {
+                request_id: self.next_request_id(),
+                params: params.clone(),
+            };
+            match self.send_request(request, "thread/resume").await {
+                Err(ExecutorError::Io(error))
+                    if params.history.is_none()
+                        && params.path.is_none()
+                        && !params.thread_id.is_empty()
+                        && error.to_string() == busy =>
+                {
+                    let Some(delay) = delays.next() else {
+                        return Err(ExecutorError::Io(io::Error::other(format!(
+                            "{busy}. No new turn was sent. Wait for the current writer to finish and check the conversation before sending again."
+                        ))));
+                    };
+                    tracing::info!(
+                        delay_ms = delay,
+                        "Waiting for the native thread writer to release ownership"
+                    );
+                    tokio::select! {
+                        _ = self.cancel.cancelled() => return Err(ExecutorError::Io(io::Error::other("Thread resume cancelled"))),
+                        _ = sleep(Duration::from_millis(delay)) => {}
+                    }
+                }
+                other => break other?,
+            }
         };
-        let response: ThreadResumeResponse = self.send_request(request, "thread/resume").await?;
         validate_narrow_resume(
             "thread/resume",
             self.continuation_runtime.get().map(String::as_str),
@@ -2998,6 +3035,7 @@ import json, sys
 runtime, empty_raw, full_raw = sys.argv[1:]
 empty = json.loads(empty_raw)
 full = json.loads(full_raw)
+busy_count = 0
 for line in sys.stdin:
     request = json.loads(line)
     print(json.dumps(request, separators=(",", ":")), file=sys.stderr, flush=True)
@@ -3007,6 +3045,12 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"userAgent": runtime, "platformFamily": "unix", "platformOs": "linux"}
     elif method == "thread/resume":
+        target = request["params"]["threadId"]
+        if target in ("busy", "foreign") or (target == "brief" and busy_count == 0):
+            busy_count += 1
+            holder = "different" if target == "foreign" else target
+            print(json.dumps({"id": request["id"], "error": {"code": -32000, "message": f"thread {holder} already has an active writer"}}), flush=True)
+            continue
         result = empty if request["params"].get("excludeTurns") is True and request["params"]["threadId"] != "reject" else full
     elif method == "thread/goal/get":
         result = {"goal": None}
@@ -3277,6 +3321,38 @@ for line in sys.stdin:
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn resume_retries_only_the_same_explicit_writer_refusal() {
+        for (target, attempts) in [("brief", 2), ("busy", 5), ("foreign", 1)] {
+            let (client, child, stderr, _log, cancel) =
+                spawn_resume_fixture("codex_cli_rs/0.166.0 (synthetic)").await;
+            let result = client
+                .thread_resume(ThreadResumeParams {
+                    thread_id: target.into(),
+                    ..Default::default()
+                })
+                .await;
+            assert_eq!(result.is_ok(), target == "brief", "{result:?}");
+            let sent = finish_resume_fixture(child, stderr, cancel).await;
+            assert!(
+                !sent
+                    .iter()
+                    .any(|r| r["method"] == "turn/start" || r["method"] == "thread/start")
+            );
+            let resumes: Vec<_> = sent
+                .iter()
+                .filter(|r| r["method"] == "thread/resume")
+                .collect();
+            assert_eq!(resumes.len(), attempts, "{target}");
+            assert!(resumes.iter().all(|r| r["params"]["threadId"] == target));
+            assert!(
+                resumes
+                    .windows(2)
+                    .all(|w| w[0]["params"] == w[1]["params"] && w[0]["id"] != w[1]["id"])
+            );
+        }
     }
 
     #[tokio::test]

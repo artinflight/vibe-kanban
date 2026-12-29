@@ -20,7 +20,7 @@ DATABASE = Path.home() / '.local/share/vibe-kanban-green-xdg/vibe-kanban/db.v2.s
 CALLERS = {
     'adapter.py': '4b630485d65206897b8ed8419a16a9151be6ed17b8b825d6b00094a30428382c',
     'codex_selection.py': '6dfae5fa5e1673a8fc65fc4f841c14e914d95c6e35634f858ab827957e19605d',
-    'dot_followup_dispatch.py': '283eb556397f63bb02e0608a214d8508814b2fe618a795f82fb0c334eb65b2f1',
+    'dot_followup_dispatch.py': '847ed834dab0de23496441d36933cc6f45398cc8d8c15a8b11dae9a49c31c9ad',
 }
 MODULES = ('followup_boundary.py', 'followup_binding.py', 'followup_checkout.py', 'followup_dispatch.py')
 SERVICES = ('vk-followup-observer.socket', 'vk-followup-observer@.service',

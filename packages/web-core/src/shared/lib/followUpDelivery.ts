@@ -19,6 +19,51 @@ type Target = {
   native_binding_sha256: string | null;
 };
 
+const unavailable =
+  'Vibe could not verify the local Git checkout. Your message was not sent. Try again when Git status is available.';
+
+function verifyStatus(repos: RepoBranchStatus[]) {
+  if (
+    !repos.length ||
+    new Set(repos.map((r) => r.repo_id)).size !== repos.length
+  )
+    throw new Error(unavailable);
+  for (const repo of repos) {
+    if (
+      repo.is_rebase_in_progress ||
+      repo.conflict_op ||
+      repo.conflicted_files?.length
+    )
+      throw new Error(
+        'Git reports an active operation or unresolved files. Review Git status before sending.'
+      );
+    if (
+      !repo.repo_id ||
+      !repo.repo_name ||
+      !repo.target_branch_name ||
+      repo.is_rebase_in_progress !== false ||
+      repo.conflict_op !== null ||
+      !Array.isArray(repo.conflicted_files)
+    )
+      throw new Error(unavailable);
+  }
+}
+
+// The older server discards its local check when fetching the remote times
+// out. Only this specific unknown result warrants another read.
+function isFallback(r: RepoBranchStatus) {
+  return (
+    r.head_oid === null &&
+    r.commits_behind === null &&
+    r.commits_ahead === null &&
+    r.has_uncommitted_changes === null &&
+    r.uncommitted_count === null &&
+    r.untracked_count === null &&
+    r.remote_commits_behind === null &&
+    r.remote_commits_ahead === null
+  );
+}
+
 function registeredFolder(workspace: Workspace) {
   // Match LocalContainerService::default_workspace_dir and git_branch_id.
   const slug = (workspace.name ?? 'workspace')
@@ -96,27 +141,38 @@ async function prepare(
 
   // Native Git status calls ensure_container_exists under Vibe's own custody.
   // Resolve the alias before submitting any input or reserving a turn.
-  const repos = await read<RepoBranchStatus[]>(path + '/git/status').catch(
-    () => {
-      throw new Error(
-        'Vibe could not verify the checkout. Check the workspace branch before sending.'
-      );
-    }
-  );
-  if (
-    !repos.length ||
-    repos.some(
-      (r) =>
-        !r.head_oid ||
-        r.is_rebase_in_progress ||
-        r.conflict_op ||
-        r.conflicted_files.length
+  const status = async () => {
+    const rows = await read<RepoBranchStatus[]>(
+      path + '/git/status?for_send=true'
+    ).catch(() => {
+      throw new Error(unavailable);
+    });
+    verifyStatus(rows);
+    return rows;
+  };
+  let repos = await status();
+  if (repos.some(isFallback)) {
+    // Reconfirm the original owner and empty queue before the single retry.
+    // Never carry an earlier clean result forward over an unknown one.
+    if ((await verify(await read<Workspace>(path))) !== owner)
+      throw new Error(changed);
+    const retry = await status();
+    if (
+      retry.length !== repos.length ||
+      repos.some((r) => {
+        const next = retry.find((n) => n.repo_id === r.repo_id);
+        return (
+          !next ||
+          next.repo_name !== r.repo_name ||
+          next.target_branch_name !== r.target_branch_name ||
+          (!isFallback(r) && r.head_oid !== next.head_oid)
+        );
+      })
     )
-  ) {
-    throw new Error(
-      'Check Git status and resolve any active merge or rebase before sending.'
-    );
+      throw new Error(changed);
+    repos = retry;
   }
+  if (repos.some((r) => !r.head_oid)) throw new Error(unavailable);
   const prepared = await read<Workspace>(path);
   if ((await verify(prepared)) !== owner) throw new Error(changed);
   const heads = repos

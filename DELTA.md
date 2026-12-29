@@ -3826,3 +3826,12 @@ Keep missing-turn reconciliation under native admission. Once the turn is
 saved, cancellation during setup schedules a conditional failure for that
 execution. Disarm before polling spawn. Never infer failure from silence,
 elapsed time or missing logs. The change requires a backend rollout.
+
+## 2026-12-29 — Local Git verification before follow-ups
+
+Use Git status with `for_send=true` to check the current branch, HEAD,
+operation and index without fetching remote branches. Full status retains
+its normal comparisons. Older servers can return an unknown HEAD after a
+three-second timeout. The browser rechecks ownership and retries that read
+once. Missing evidence, a changed checkout and actual conflicts still stop
+the send. The new read never resubmits a prompt.

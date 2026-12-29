@@ -41,11 +41,24 @@ function chat() {
     conflicted_files: [],
   };
   const log: string[] = [];
+  const fallback = {
+    ...repo,
+    head_oid: null,
+    commits_behind: null,
+    commits_ahead: null,
+    has_uncommitted_changes: null,
+    uncommitted_count: null,
+    untracked_count: null,
+    remote_commits_ahead: null,
+    remote_commits_behind: null,
+  };
   const state = {
     workspace,
     target,
     queue,
     repo,
+    fallback,
+    status: (): unknown[] => [{ ...repo }],
     log,
     prepare: () => {
       workspace.container_ref = alias;
@@ -54,9 +67,9 @@ function chat() {
   };
   async function read<T>(url: string): Promise<T> {
     log.push(url);
-    if (url === '/api/workspaces/abcd/git/status') {
+    if (url === '/api/workspaces/abcd/git/status?for_send=true') {
       state.prepare();
-      return [{ ...repo }] as T;
+      return state.status() as T;
     }
     if (url === '/api/workspaces/abcd') return { ...workspace } as T;
     if (url === '/api/sessions/chat/provider-admission/target')
@@ -95,7 +108,10 @@ test('prepares before the first POST and after a later timer tick, save and bran
   c.repo.head_oid = 'new-head';
   await c.send();
   assert.equal(c.posts(), 2);
-  assert.equal(c.log.filter((x) => x.endsWith('git/status')).length, 2);
+  assert.equal(
+    c.log.filter((x) => x.endsWith('git/status?for_send=true')).length,
+    2
+  );
 });
 
 test('also accepts a writer retaining the physical registration', async () => {
@@ -172,7 +188,7 @@ test('closed, restoring and non-managed workspaces and explicit resets keep thei
     const response = await c.send(mode === 'reset' ? '' : 'abcd');
     assert.equal((await response.json()).error_data.status, 'restoring');
     assert.equal(c.posts(), 1);
-    assert.ok(!c.log.some((x) => x.endsWith('git/status')));
+    assert.ok(!c.log.some((x) => x.endsWith('git/status?for_send=true')));
   }
 });
 
@@ -228,4 +244,76 @@ test('no replay on transport loss, unproven rejection, ambiguous response or oth
   };
   await assert.rejects(c.send(), /disconnected/);
   assert.equal(c.posts(), 1);
+});
+
+test('one missing status retries only the read with unchanged ownership', async () => {
+  const c = chat();
+  let reads = 0;
+  c.status = () => [reads++ ? c.repo : c.fallback];
+  await c.send();
+  assert.equal(reads, 2);
+  assert.equal(c.posts(), 1);
+});
+
+test('persistent fallback or no repositories is not reported as a Git conflict', async () => {
+  for (const empty of [false, true]) {
+    const c = chat();
+    let reads = 0;
+    c.status = () => {
+      reads++;
+      return empty ? [] : [c.fallback];
+    };
+    await assert.rejects(c.send(), /could not verify the local Git checkout/);
+    assert.equal(reads, empty ? 1 : 2);
+    assert.equal(c.posts(), 0);
+  }
+});
+
+test('real operations and unresolved files always win over missing status', async () => {
+  for (const flags of [
+    { conflict_op: 'merge' },
+    { conflict_op: 'cherry_pick' },
+    { is_rebase_in_progress: true },
+    { conflicted_files: ['file'] },
+  ]) {
+    const c = chat();
+    let reads = 0;
+    c.status = () => {
+      reads++;
+      return [c.fallback, { ...c.repo, repo_id: 'two', ...flags }];
+    };
+    await assert.rejects(c.send(), /active operation/);
+    assert.equal(reads, 1);
+    assert.equal(c.posts(), 0);
+  }
+});
+
+test('retry cannot mask a changed checkout, conflict, new owner or queue', async () => {
+  for (const change of [
+    'branch',
+    'head',
+    'repo',
+    'missing',
+    'conflict',
+    'owner',
+    'queue',
+  ]) {
+    const c = chat();
+    let reads = 0;
+    c.status = () => {
+      const known = { ...c.repo, repo_id: 'two' };
+      if (!reads++) {
+        if (change === 'queue') c.queue.status = 'queued';
+        if (change === 'owner') c.target.predecessor_execution_id = 'other';
+        return [known, c.fallback];
+      }
+      if (change === 'head') known.head_oid = 'other';
+      if (change === 'repo') known.repo_id = 'three';
+      if (change === 'branch') known.target_branch_name = 'other';
+      if (change === 'conflict') known.conflict_op = 'revert';
+      return change === 'missing' ? [c.repo] : [c.repo, known];
+    };
+    await assert.rejects(c.send());
+    assert.equal(c.posts(), 0);
+  }
 });

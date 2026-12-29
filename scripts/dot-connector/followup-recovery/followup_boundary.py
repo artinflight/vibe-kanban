@@ -704,6 +704,138 @@ def reviewed_captures(db, workspace, failures, paths, repos, originals):
     return set(executions)
 
 
+# Review pins cover the dropped admission, the preceding completed capture
+# and the immutable start of its replacement. The running service and unit
+# history were checked separately. A missing group alone proves nothing.
+REVIEWED_NONSTARTS = {
+    'b95a145096b082c4d71726709c0bd340daf7e0fe411ca7a741c0ee0835c9418f',
+}
+UNBOUND = ('No verified writer for this Git record. Review the original admission '
+           'and the next execution before sending. Do not replay the request.')
+
+
+def nonstart_evidence(db, workspace, execution, paths):
+    """Bind a reviewed pre-spawn refusal to the real owner and both adjacent starts."""
+    from followup_binding import when, git
+    wid = workspace['id']
+    key = uuid.UUID(wid).bytes
+    timeline = db.execute("""
+        SELECT e.id,e.session_id,e.status,e.exit_code,e.dropped,e.run_reason,
+               e.created_at,e.started_at,e.completed_at
+        FROM execution_processes e JOIN sessions s ON s.id=e.session_id
+        WHERE s.workspace_id=? ORDER BY julianday(e.created_at),e.rowid LIMIT 4097
+    """, (key,)).fetchall()
+    ids = [row[0] for row in timeline]
+    check.require(execution in ids and len(ids) <= 4096, UNBOUND)
+    pos = ids.index(execution)
+    check.require(0 < pos < len(ids)-1, UNBOUND)
+    previous, refused, following = timeline[pos-1:pos+2]
+    sid = str(uuid.UUID(bytes=refused[1]))
+    check.require(previous[2:5] == ('completed', 0, 0)
+                  and refused[2:5] == ('failed', None, 1) and following[4] == 0
+                  and all(e[1] == refused[1] and e[5] == 'codingagent'
+                          for e in (previous, refused, following))
+                  and when(previous[8]) < when(refused[6]) <= when(refused[7])
+                  <= when(refused[8]) < when(following[6]) <= when(following[7])
+                  and all(e[8] and when(e[8]) < when(refused[6]) for e in timeline[:pos]), UNBOUND)
+
+    row = db.execute("""
+        SELECT e.executor_action,j.request,j.created_at,j.updated_at,t.id
+        FROM execution_processes e JOIN turn_github_sync j ON j.execution_process_id=e.id
+        JOIN coding_agent_turns t ON t.execution_process_id=e.id
+        WHERE e.id=? AND j.workspace_id=? AND j.state='waiting' AND j.attempts=0
+          AND j.writer_group IS NULL AND j.report IS NULL
+          AND j.observation_state='pending' AND j.observation_report IS NULL
+          AND t.agent_session_id IS NULL AND t.agent_message_id IS NULL AND t.summary IS NULL
+          AND t.prompt=json_extract(e.executor_action,'$.typ.prompt')
+          AND NOT EXISTS(SELECT 1 FROM execution_process_logs WHERE execution_id=e.id)
+    """, (execution, key)).fetchone()
+    check.require(row, UNBOUND)
+    action = json.loads(row[0])['typ']
+    check.require(action['type'] == 'CodingAgentFollowUpRequest' and action['session_id']
+                  and action['executor_config']['executor'] == 'CODEX'
+                  and action.get('reset_to_message_id') is None, UNBOUND)
+    neighbors = db.execute("""
+        SELECT a.writer_group,b.writer_group,a.request,b.request
+        FROM turn_github_sync a JOIN turn_github_sync b ON a.workspace_id=b.workspace_id
+        JOIN execution_processes x ON x.id=b.execution_process_id
+        JOIN coding_agent_turns t ON t.execution_process_id=x.id
+        WHERE a.workspace_id=? AND a.execution_process_id=? AND b.execution_process_id=?
+          AND a.writer_group>0 AND b.writer_group>0 AND x.executor_action=?
+          AND t.prompt=json_extract(x.executor_action,'$.typ.prompt')
+    """, (key, previous[0], following[0], row[0])).fetchone()
+    check.require(neighbors, UNBOUND)
+    eid = str(uuid.UUID(bytes=execution))
+    added, digest = read_ledger(wid, eid)
+    prior, prior_digest = read_ledger(wid, str(uuid.UUID(bytes=previous[0])))
+    check.require(added.get('session') == prior.get('session') == sid
+                  and added['state'] == 'blocked' and not added.get('observation_complete')
+                  and added['obligations'] == prior['obligations']
+                  and set(added['obligations']) == paths.keys(), UNBOUND)
+    for turn, raw in zip((previous, refused, following), (neighbors[2], row[1], neighbors[3])):
+        req = json.loads(raw)
+        check.require(req['turn'] == str(uuid.UUID(bytes=turn[0])) and req['workspace'] == wid
+                      and req.get('session') == sid and req['outcome'] == 'running'
+                      and req['writers_fenced'] is False
+                      and inventory_matches(req['repositories'], paths), UNBOUND)
+
+    captures = db.execute("""
+        SELECT d.repo_id,p.after_head_commit,p.updated_at,d.before_head_commit,
+               d.created_at,n.before_head_commit,n.created_at
+        FROM execution_process_repo_states d
+        JOIN execution_process_repo_states p ON p.repo_id=d.repo_id AND p.execution_process_id=?
+        JOIN execution_process_repo_states n ON n.repo_id=d.repo_id AND n.execution_process_id=?
+        WHERE d.execution_process_id=? AND d.after_head_commit IS NULL AND d.created_at=d.updated_at
+        ORDER BY d.repo_id
+    """, (previous[0], following[0], execution)).fetchall()
+    check.require(paths and len(captures) == len(paths) and
+                  {str(uuid.UUID(bytes=r[0])) for r in captures} == paths.keys(), UNBOUND)
+    for rid, last, end, before, start, replacement, seen in captures:
+        ident = str(uuid.UUID(bytes=rid))
+        obligation = added['obligations'][ident]
+        path = paths[ident][0]
+        check.require(last == before == replacement and before in obligation['commits']
+                      and not obligation.get('unverifiable')
+                      and when(previous[8]) <= when(end) < when(refused[6])
+                      and when(refused[7]) <= when(start) <= when(refused[8])
+                      and 0 <= when(seen) - when(following[7]) <= 5
+                      and not path.is_symlink()
+                      and git(path, 'symbolic-ref', 'HEAD') == 'refs/heads/' + workspace['branch'],
+                      UNBOUND)
+        if Path(obligation['path']) not in paths[ident]:
+            prior_location(db, wid, execution, ident, obligation, path)
+    # Exclude mutable completion fields of the replacement from the pin.
+    # Its independent terminal evidence remains mandatory on every send.
+    pin = fingerprint([wid, workspace['branch'], previous, refused, following[:2],
+                       following[5:8], row, neighbors, captures, prior_digest, digest]).hex()
+    return pin, following, captures
+
+
+def reviewed_nonstart(db, workspace, execution, paths, originals):
+    from followup_binding import when
+    pin, successor, captures = nonstart_evidence(db, workspace, execution, paths)
+    check.require(pin in REVIEWED_NONSTARTS, UNBOUND)
+    check.require(successor[2:5] == ('completed', 0, 0) and successor[8]
+                  and when(successor[7]) <= when(successor[8]) <= time.time(), PENDING)
+    # Never infer an end for the dropped row. Only the actual replacement
+    # may establish what happened to the worktree after its own start.
+    terminal = db.execute("""
+        SELECT r.repo_id,r.after_head_commit,r.updated_at FROM execution_process_repo_states r
+        JOIN turn_github_sync j ON j.execution_process_id=r.execution_process_id
+        WHERE r.execution_process_id=? AND j.observation_state IN ('failed','observed')
+    """, (successor[0],)).fetchall()
+    check.require(len(terminal) == len(paths) and {r[0] for r in terminal} == {r[0] for r in captures}
+                  and all(head and captured and when(successor[8]) <= when(captured) <= time.time()
+                          for _, head, captured in terminal), PENDING)
+    for rid, _, _, before, *_ in captures:
+        originals[str(uuid.UUID(bytes=rid))].add(before)
+    for rid, after, _ in terminal:
+        originals[str(uuid.UUID(bytes=rid))].add(after)
+    return dict(execution=str(uuid.UUID(bytes=execution)), witness='reviewed_pre_spawn_refusal',
+                successor=str(uuid.UUID(bytes=successor[0])),
+                disposition='originals_retained_observation_unproven')
+
+
 def retained_originals(db, workspace, failures):
     """Return local continuation evidence. Caller separately checks the idle boundary."""
     from followup_binding import when, git
@@ -726,13 +858,16 @@ def retained_originals(db, workspace, failures):
             continue
         eid = str(uuid.UUID(bytes=execution))
         row = db.execute("""SELECT j.request,j.observation_report,e.completed_at,e.session_id,
-                                   e.status,e.exit_code,e.started_at,j.observation_state,j.state
+                                   e.status,e.exit_code,e.started_at,j.observation_state,j.state,e.dropped
                             FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
                             JOIN sessions s ON s.id=e.session_id AND s.workspace_id=j.workspace_id
-                            WHERE j.execution_process_id=? AND j.workspace_id=? AND e.dropped=0
+                            WHERE j.execution_process_id=? AND j.workspace_id=?
                             AND e.run_reason='codingagent' AND j.state IN ('blocked','waiting')""",
                          (execution, key)).fetchone()
-        check.require(row and row[2] and row[6] and terminal(row[4], row[5]), MISSING)
+        if row and row[9] == 1 and row[7] == 'pending':
+            outcomes.append(reviewed_nonstart(db, workspace, execution, paths, originals))
+            continue
+        check.require(row and row[9] == 0 and row[2] and row[6] and terminal(row[4], row[5]), MISSING)
         request = json.loads(row[0])
         session = str(uuid.UUID(bytes=row[3]))
         check.require(request.get('workspace') == workspace['id'] and request.get('turn') == eid
@@ -812,10 +947,18 @@ def ordinary_boundary(api, sid, wid, ids, target, custody):
                       'Native Git observations changed. Refresh the workspace')
         check.require(all(row[2] in ('observed', 'failed', 'pending') for row in records),
                       'Git observation is pending or incomplete. Wait for the writer to finish')
-        check.quiescent({row[1] for row in records})
+        # Check every actual writer before examining any files. A NULL
+        # group is held until its exact refusal has been proved below.
+        check.quiescent({group for _, group, _ in records if group is not None})
+        unbound = {execution for execution, group, _ in records if group is None}
         unresolved = [row[0] for row in records if row[2] != 'observed']
+        nonwriters = set()
         if unresolved:
-            retained_originals(db, workspace, unresolved)
+            evidence = retained_originals(db, workspace, unresolved)
+            nonwriters = {uuid.UUID(turn['execution']).bytes for turn in evidence['turns']
+                          if turn['witness'] == 'reviewed_pre_spawn_refusal'}
+        # No other unbound group is eligible, including observed records.
+        check.require(unbound == nonwriters, UNBOUND)
     if target['conflicting_jobs']:
         root = Path(workspace['container_ref']).resolve(strict=True)
         roots = [root]

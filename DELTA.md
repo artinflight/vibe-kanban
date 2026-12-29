@@ -3805,3 +3805,10 @@ refusal. Integrate the existing-chat draft and send fixes, registered-worktree
 observation and read-only historical evidence checks. Preserve original
 failures and missing history as publication holds. The independent connector
 release and per-sample helper can be verified without a backend restart.
+
+## 2026-12-29 — Capacity refusal before a native writer started
+
+Verify the reviewed admission and immediate replacement on every ordinary
+follow-up. Hold throughout active work and on incomplete completion evidence.
+Keep the original publication gate. The embedded Git move and resume changes
+remain staged for a separately authorized backend rollout.

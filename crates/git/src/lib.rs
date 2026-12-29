@@ -54,6 +54,14 @@ pub enum GitServiceError {
     RebaseInProgress,
 }
 
+/// Local checkout facts needed before submitting an ordinary follow-up.
+#[derive(Debug)]
+pub struct SendStatus {
+    pub head_oid: String,
+    pub operation: Option<ConflictOp>,
+    pub conflicted_files: Vec<String>,
+}
+
 /// Service for managing Git operations in task execution workflows
 #[derive(Clone)]
 pub struct GitService {}
@@ -817,6 +825,81 @@ impl GitService {
             Some(parent.id() == expected_parent_oid)
         };
         check().unwrap_or(false)
+    }
+
+    /// Inspect the linked worktree itself, including resolved but unfinished
+    /// operations. Never fetch, refresh the index, or infer safety from a timeout.
+    pub fn send_status(
+        &self,
+        worktree: &Path,
+        expected_branch: &str,
+    ) -> Result<SendStatus, GitServiceError> {
+        use git2::RepositoryState as State;
+
+        let repo = self.open_repo(worktree)?;
+        let state = repo.state();
+        let operation = match state {
+            State::Clean => None,
+            State::Merge => Some(ConflictOp::Merge),
+            State::Rebase | State::RebaseInteractive | State::RebaseMerge => {
+                Some(ConflictOp::Rebase)
+            }
+            State::CherryPick | State::CherryPickSequence => Some(ConflictOp::CherryPick),
+            State::Revert | State::RevertSequence => Some(ConflictOp::Revert),
+            _ => {
+                return Err(GitServiceError::InvalidRepository(
+                    "Git operation in progress".into(),
+                ));
+            }
+        };
+        let head = repo.head()?;
+        let index = repo.index()?;
+        let mut conflicted_files = Vec::new();
+        for conflict in index.conflicts()? {
+            let conflict = conflict?;
+            let entry = conflict
+                .our
+                .or(conflict.their)
+                .or(conflict.ancestor)
+                .ok_or_else(|| {
+                    GitServiceError::InvalidRepository("Unreadable index conflict".into())
+                })?;
+            conflicted_files.push(String::from_utf8_lossy(&entry.path).into_owned());
+        }
+        if operation.is_none() && conflicted_files.is_empty() {
+            if !head.is_branch() || head.shorthand() != Some(expected_branch) {
+                return Err(GitServiceError::BranchNotFound(expected_branch.into()));
+            }
+            for marker in [
+                "index.lock",
+                "sequencer",
+                "rebase-merge",
+                "rebase-apply",
+                "MERGE_HEAD",
+                "REVERT_HEAD",
+                "CHERRY_PICK_HEAD",
+            ] {
+                if repo.path().join(marker).try_exists()? {
+                    return Err(GitServiceError::InvalidRepository(
+                        "Git operation in progress".into(),
+                    ));
+                }
+            }
+            let current = repo.head()?;
+            if repo.state() != state
+                || current.name() != head.name()
+                || current.target() != head.target()
+            {
+                return Err(GitServiceError::InvalidRepository(
+                    "Checkout changed during inspection".into(),
+                ));
+            }
+        }
+        Ok(SendStatus {
+            head_oid: head.peel_to_commit()?.id().to_string(),
+            operation,
+            conflicted_files,
+        })
     }
 
     /// Get current HEAD information including branch name and commit OID

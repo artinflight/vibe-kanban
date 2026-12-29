@@ -3819,3 +3819,12 @@ Use the existing admission lock and pending-work poller to verify missing
 worker starts. Keep the input and original Git evidence intact. See the
 [rollout and receipt checks](scripts/dot-connector/followup-recovery/README.md#interrupted-follow-up-before-worker-launch).
 The new migration and server require a separately approved rollout.
+
+## 2026-12-29 — Local Git verification before follow-ups
+
+Use Git status with `for_send=true` to check the current branch, HEAD,
+operation and index without fetching remote branches. Full status retains
+its normal comparisons. Older servers can return an unknown HEAD after a
+three-second timeout. The browser rechecks ownership and retries that read
+once. Missing evidence, a changed checkout and actual conflicts still stop
+the send. The new read never resubmits a prompt.

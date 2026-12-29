@@ -698,6 +698,10 @@ fn rebase_refuses_to_abort_existing_rebase() {
         )
         .expect_err("first rebase should error and leave in-progress state");
 
+    let status = svc.send_status(&worktree_path, "feature").unwrap();
+    assert_eq!(status.operation, Some(git::ConflictOp::Rebase));
+    assert_eq!(status.conflicted_files, ["conflict.txt"]);
+
     // Our service should refuse to proceed and not abort the user's rebase
     let service = GitService::new();
     let res = service.rebase_branch(
@@ -1346,4 +1350,33 @@ fn merge_base_ahead_of_task_should_error() {
         res.is_err(),
         "Merge should error when base branch is ahead of task branch"
     );
+}
+
+#[test]
+fn send_status_requires_attached_branch_and_preserves_dirty_files_and_merge() {
+    let td = TempDir::new().unwrap();
+    let (_, wt) = setup_repo_with_worktree(&td);
+    let svc = GitService::new();
+    let repo = Repository::open(&wt).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+    write_file(&wt, "feat.txt", "unfinished");
+    write_file(&wt, "new.txt", "draft");
+    let index = fs::read(repo.path().join("index")).unwrap();
+    assert!(svc.send_status(&wt, "another").is_err());
+    let status = svc.send_status(&wt, "feature").unwrap();
+    assert_eq!(status.head_oid, head.to_string());
+    assert_eq!(status.operation, None);
+    assert!(status.conflicted_files.is_empty());
+    let marker = repo.path().join("MERGE_HEAD");
+    fs::write(&marker, head.to_string()).unwrap();
+    let status = svc.send_status(&wt, "feature").unwrap();
+    assert_eq!(status.operation, Some(git::ConflictOp::Merge));
+    assert!(status.conflicted_files.is_empty());
+    assert_eq!(fs::read_to_string(marker).unwrap(), head.to_string());
+    assert_eq!(fs::read(repo.path().join("index")).unwrap(), index);
+    assert_eq!(
+        fs::read_to_string(wt.join("feat.txt")).unwrap(),
+        "unfinished"
+    );
+    assert_eq!(fs::read_to_string(wt.join("new.txt")).unwrap(), "draft");
 }

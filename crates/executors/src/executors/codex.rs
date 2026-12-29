@@ -3,6 +3,7 @@ pub mod delegation;
 pub mod elicitation;
 pub mod goals;
 pub mod jsonrpc;
+pub mod laptop;
 mod native_review;
 pub mod normalize_logs;
 mod prediction_capacity;
@@ -1261,7 +1262,14 @@ impl Codex {
         {
             params.service_tier = Some(None); // Explicitly clear a resumed Fast setting.
         }
-        Self::prepare_delegation(&mut params, routing.as_ref(), env);
+        if laptop::Pilot::for_job(env).await?.is_some() {
+            if !matches!(action, CodexSessionAction::Chat { .. }) {
+                return Err(std::io::Error::other("Laptop pilot supports chat only").into());
+            }
+            params.dynamic_tools = None;
+        } else {
+            Self::prepare_delegation(&mut params, routing.as_ref(), env);
+        }
         let resume_session = resume_session.map(|s| s.to_string());
         let telemetry_env = env.clone();
 
@@ -1406,15 +1414,17 @@ impl Codex {
         ) {
             client.set_routing_telemetry(binding);
         }
-        Self::configure_delegation(
-            &client,
-            routing.as_ref(),
-            child_params,
-            telemetry_env,
-            thread_id.clone(),
-            serde_json::json!({"model":resolved_model,"reasoningEffort":resolved_effort}),
-        )
-        .await?;
+        if laptop::Pilot::for_job(telemetry_env).await?.is_none() {
+            Self::configure_delegation(
+                &client,
+                routing.as_ref(),
+                child_params,
+                telemetry_env,
+                thread_id.clone(),
+                serde_json::json!({"model":resolved_model,"reasoningEffort":resolved_effort}),
+            )
+            .await?;
+        }
         if let Some(execution) = telemetry_env.get("VK_EXECUTION_PROCESS_ID")
             && crate::provider_failover::observer::provider_launch(execution)?
         {
@@ -1470,7 +1480,10 @@ impl Codex {
             )));
         }
 
-        if let Some(error) = codex_execution_limit_error() {
+        let pilot = laptop::Pilot::for_job(env).await?;
+        if pilot.is_none()
+            && let Some(error) = codex_execution_limit_error()
+        {
             return Err(error);
         }
 
@@ -1560,7 +1573,21 @@ impl Codex {
         }
         let process_cwd = stable_app_server_process_cwd(current_dir);
         let mut transient_unit_name = None;
-        let mut child = if systemd_run::enabled() {
+        let on_laptop = pilot.is_some();
+        let mut child = if let Some(pilot) = pilot {
+            let bridge_args = pilot.command(self, env, current_dir)?;
+            let unit = systemd_run::build_unit_name("laptop");
+            transient_unit_name = Some(unit.clone());
+            systemd_run::spawn_transient_unit(
+                &unit,
+                "VK Laptop Codex transport",
+                &process_cwd,
+                Path::new("/usr/bin/python3"),
+                &bridge_args,
+                &HashMap::new(),
+                StdinMode::Piped,
+            )?
+        } else if systemd_run::enabled() {
             let mut env_vars = effective_env.vars.clone();
             for key in [
                 "PATH",
@@ -1674,6 +1701,9 @@ impl Codex {
                 cancel_for_task.clone(),
             );
             client.enable_native_review();
+            if on_laptop {
+                client.mark_laptop();
+            }
             if let Some(guard) = original_worker_guard {
                 client.set_original_worker_guard(guard);
             }

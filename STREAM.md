@@ -1,3 +1,7 @@
+# Laptop Codex
+
+One opt-in read-only workflow on Laptop. Preserve Green, eight ordinary lanes and Composer.
+
 # Existing conversations
 
 Give native sends priority over speculative composer predictions. Preserve

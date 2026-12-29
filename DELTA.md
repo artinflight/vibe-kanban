@@ -3846,3 +3846,8 @@ needs to reconnect for this change.
 ## 2026-12-29 | Laptop pilot
 
 Bound one opt-in read-only session to an atomic issue workflow. Added independent transport, ordinary budget and production checks, usage reconciliation, isolated tests and [deployment checks](VK_LAPTOP_CODEX_PILOT.md). Live overlap and capacity trials remain open.
+## December 29 — Graphify source integration
+
+Add a per-host Graphify cache and shared execution context with machine-scoped
+status and observed input usage. See [Graphify](VK_GRAPHIFY.md). The external
+agent retains deployment and restart ownership.

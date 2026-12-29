@@ -29,7 +29,31 @@ export type MachineTarget =
       label: string;
     };
 
+export interface GraphifyStatus {
+  unavailable?: boolean;
+  trees: {
+    tree: string;
+    state: string;
+    checked: number;
+    indexed: number | null;
+    files: number | null;
+    nodes: number | null;
+    edges: number | null;
+  }[];
+  runs: {
+    model: string;
+    injected: number;
+    runs: number;
+    measured: number;
+    avg_input: number | null;
+    avg_cached: number | null;
+    bytes: number;
+  }[];
+  lookups: number;
+}
+
 export interface MachineClient {
+  getGraphifyStatus: (repoId: string) => Promise<GraphifyStatus>;
   target: MachineTarget;
   queryScopeKey: readonly ['machine', string];
   getConfig: () => Promise<UserSystemInfo>;
@@ -137,6 +161,14 @@ export function createMachineClient(
           method: 'POST',
           body: JSON.stringify(data),
         })
+      ),
+    getGraphifyStatus: async (repoId) =>
+      handleApiResponse<GraphifyStatus>(
+        await makeMachineRequest(
+          runtime,
+          target,
+          `/api/repos/${repoId}/graphify`
+        )
       ),
     getRepoBranches: async (repoId) =>
       handleApiResponse<GitBranch[]>(

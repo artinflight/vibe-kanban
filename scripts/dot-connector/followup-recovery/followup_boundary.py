@@ -561,7 +561,7 @@ def closed_history(db, workspace, executions, paths, repos):
     for execution in executions:
         row = db.execute("""
             SELECT e.session_id,e.started_at,e.completed_at,e.status,e.exit_code,
-                   j.request,j.observation_state,j.observation_report,j.writer_group
+                   j.request,j.observation_state,j.observation_report,j.writer_group,j.state,j.report
             FROM turn_github_sync j JOIN execution_processes e ON e.id=j.execution_process_id
             JOIN sessions s ON e.session_id=s.id AND j.workspace_id=s.workspace_id
             WHERE e.id=? AND j.workspace_id=? AND e.dropped=0 AND e.run_reason='codingagent'
@@ -576,6 +576,12 @@ def closed_history(db, workspace, executions, paths, repos):
                       and request.get('session', sid) == sid and ledger.get('session', sid) == sid
                       and ledger['state'] == 'blocked' and not ledger.get('observation_complete')
                       and ledger['reason'] in (RETAINED, 'owner repository binding changed'), REVIEW)
+        job = json.loads(row[10] or '{}')
+        check.require((row[9] == 'waiting' and row[10] is None)
+                      or (row[9] == 'blocked' and job.get('version') == 2
+                          and job.get('workspace') == workspace['id'] and job.get('turn') == eid
+                          and job.get('state') == 'blocked' and job.get('reason') == ledger['reason']),
+                      REVIEW)
         report = json.loads(row[7] or '{}')
         check.require((row[6] == 'failed' and report.get('version') == 2
                        and report.get('state') == 'blocked' and report.get('turn') == eid
@@ -606,7 +612,7 @@ def closed_history(db, workspace, executions, paths, repos):
                           and when(row[2]) <= when(captured) <= time.time(), REVIEW)
             commits[rid].update([before, after, *obligation['commits']])
             native.append([rid, before, after, created, captured])
-        facts.append([eid, sid, *row[1:], digest, native])
+        facts.append([eid, sid, *row[1:9], digest, native])
     identity = sorted((rid, str(repo), name, str(paths[rid][0])) for rid, (repo, name) in repos.items())
     review = fingerprint([workspace['id'], workspace['branch'], identity, facts]).hex()
     return review, commits

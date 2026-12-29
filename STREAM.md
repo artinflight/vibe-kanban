@@ -1,3 +1,9 @@
+# Existing conversations
+
+Give native sends priority over speculative composer predictions. Preserve
+ownership and every original Git obligation through folder moves. See the
+[continuation checks](scripts/dot-connector/followup-recovery/README.md).
+
 # Workspace reply layout
 
 Branch `vk/c4f1-vk-adjust-layout` keeps the workspace composer centered below

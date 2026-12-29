@@ -680,6 +680,11 @@ class ExistingChat(unittest.TestCase):
             self.assertFalse(result['observation_repaired'])
             with self.assertRaises(check.Hold):
                 boundary.retained_originals(self.db, dict(workspace, branch='other'), [key(EID)])
+            self.db.execute('SAVEPOINT changed')
+            self.db.execute("UPDATE turn_github_sync SET report=NULL")
+            with self.assertRaises(check.Hold):
+                boundary.retained_originals(self.db, workspace, [key(EID)])
+            self.db.execute('ROLLBACK TO changed')
             file.write_bytes(file.read_bytes() + b' ')
             with self.assertRaises(check.Hold):
                 boundary.retained_originals(self.db, workspace, [key(EID)])

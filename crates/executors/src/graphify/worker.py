@@ -13,12 +13,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zlib
 
 HOME = Path(__file__).resolve().parent
 LOCK = HOME / "requirements.txt"
 MAX_BYTES = 2 * 1024 * 1024
 LIMIT = 160 * 1024 * 1024
+SAFE_FIELD = re.compile(r"[a-zA-Z0-9_./:()-]{1,160}").fullmatch
 
 
 def database(read_only=False):
@@ -42,6 +44,11 @@ def database(read_only=False):
           inputs INTEGER, cached INTEGER, model TEXT, comparison TEXT, PRIMARY KEY(repo,execution));
         CREATE TABLE IF NOT EXISTS lookups(
           repo TEXT PRIMARY KEY, hits INTEGER);
+        CREATE TABLE IF NOT EXISTS sources(
+          repo TEXT, digest TEXT, hashes BLOB, PRIMARY KEY(repo,digest));
+        CREATE TABLE IF NOT EXISTS delivery(
+          repo TEXT, execution TEXT, state TEXT, queried INTEGER, answered INTEGER,
+          PRIMARY KEY(repo,execution));
     """)
     return db
 
@@ -130,7 +137,7 @@ def stamp(root):
     return key.hexdigest()
 
 
-def inventory(root):
+def inventory(root, hashes=None):
     # Hash actual bytes for new or changed checkouts, including staged and new files.
     raw = listed(root)
     from graphify.detect import CODE_EXTENSIONS, _is_sensitive, ignored_predicate
@@ -157,7 +164,10 @@ def inventory(root):
             if not os.path.samestat(info, os.fstat(source.fileno())):
                 raise ValueError("checkout changed")
             content = source.read(MAX_BYTES + 1)
-        digest.update(name + b"\0" + hashlib.sha256(content).digest())
+        fingerprint = hashlib.sha256(content).digest()
+        digest.update(name + b"\0" + fingerprint)
+        if hashes is not None:
+            hashes[path.relative_to(root).as_posix()] = fingerprint.hex()
         paths.append(path)
     return digest.hexdigest(), paths
 
@@ -213,22 +223,31 @@ def refresh(db, job):
     with writer():
         health(db, job, "checking")
         try:
-            if shutil.disk_usage(HOME).free < 3 * 1024**3:
-                health(db, job, "low_disk")
-                return
             if not (root / ".git").exists():
                 health(db, job, "missing")
                 return
             before = stamp(root)
             hit = db.execute("""SELECT digest FROM fingerprints JOIN graphs USING(repo,digest)
                                 WHERE repo=? AND stamp=?""", (repo, before)).fetchone()
-            if hit:
+            low_disk = shutil.disk_usage(HOME).free < 3 * 1024**3
+            if hit and (low_disk or db.execute(
+                    "SELECT 1 FROM sources WHERE repo=? AND digest=?", (repo, hit[0])).fetchone()):
                 health(db, job, "ready", hit[0])
                 return
-            install(bootstrap=True)
-            digest, files = inventory(root)
+            try:
+                install(bootstrap=not low_disk)
+            except FileNotFoundError:
+                if not low_disk:
+                    raise
+                health(db, job, "low_disk")
+                return
+            hashes = {}
+            digest, files = inventory(root, hashes)
             if not db.execute("SELECT 1 FROM graphs WHERE repo=? AND digest=?",
                               (repo, digest)).fetchone():
+                if low_disk:
+                    health(db, job, "low_disk")
+                    return
                 health(db, job, "indexing")
                 cache = HOME / "ast" / repo
                 result = extract(root, files, cache)
@@ -241,8 +260,10 @@ def refresh(db, job):
             if before and stamp(root) != before:
                 health(db, job, "changed")
                 return
-            health(db, job, "ready", digest)
             with db:
+                if not low_disk:
+                    db.execute("INSERT OR IGNORE INTO sources VALUES(?,?,?)",
+                               (repo, digest, zlib.compress(json.dumps(hashes).encode(), 2)))
                 db.execute("INSERT OR REPLACE INTO fingerprints VALUES(?,?,?,?)",
                            (repo, job["tree"] or "base", before, digest))
                 db.execute("UPDATE graphs SET created=? WHERE repo=? AND digest=?",
@@ -252,8 +273,13 @@ def refresh(db, job):
                      LIMIT -1 OFFSET 12)""", (repo,))
                 db.execute("DELETE FROM health WHERE checked < unixepoch()-604800")
                 db.execute("DELETE FROM runs WHERE created < unixepoch()-2592000")
+                db.execute("""DELETE FROM delivery WHERE NOT EXISTS (SELECT 1 FROM runs r
+                    WHERE r.repo=delivery.repo AND r.execution=delivery.execution)""")
+                db.execute("""DELETE FROM sources WHERE repo=? AND digest NOT IN
+                              (SELECT digest FROM graphs WHERE repo=?)""", (repo, repo))
                 db.execute("""DELETE FROM fingerprints WHERE NOT EXISTS
                     (SELECT 1 FROM health h WHERE h.repo=fingerprints.repo AND h.tree=fingerprints.tree)""")
+            health(db, job, "ready", digest)
         except OverflowError:
             health(db, job, "over_budget")
         except Exception:
@@ -265,23 +291,54 @@ def terms(value):
     return set(re.findall(r"[a-z0-9]{3,}", re.sub(r"([a-z])([A-Z])", r"\1 \2", value).lower()))
 
 
-def rank(data, request):
+def rank(data, request, unchanged=None):
     nodes, edges = json.loads(zlib.decompress(data))
     words = terms(request)
+    # Drop prose and unrenderable rows before they displace useful symbols.
+    nodes = {k: v for k, v in nodes.items() if all(map(SAFE_FIELD, v))}
+    relations = {rel for _, rel, _ in edges}
+    allowed = {rel for rel in relations if rel != "rationale_for" and SAFE_FIELD(rel)}
+    edges = (e for e in edges if e[0] in nodes and e[2] in nodes and e[1] in allowed)
+    if unchanged is not None:
+        # Relationships can change when other files change. Reuse only declarations
+        # within a single byte-identical file, never old imports or call edges.
+        declared = {b for a, rel, b in edges if rel in ("contains", "method")
+                    and nodes[a][0] == nodes[b][0] and nodes[b][0] in unchanged}
+        nodes = {k: v for k, v in nodes.items() if k in declared}
+        edges = []
     file_scores = {path: len(words & terms(path)) for path in {v[0] for v in nodes.values()}}
-    scores = {k: 4 * len(words & terms(v[1])) + file_scores[v[0]]
-              for k, v in nodes.items()}
+    identifiers = set(re.findall(r"[a-z0-9_]{3,}", request.lower()))
+    labels = {label: 12 * (label.strip(".()").lower() in identifiers)
+              + 4 * len(words & terms(label)) for label in {v[1] for v in nodes.values()}}
+    scores = {k: labels[label] + file_scores[path]
+              for k, (path, label) in nodes.items()}
     def priority(edge):
         a, rel, b = edge
         return scores[a] + scores[b], rel != "contains", nodes[a][0] != nodes[b][0]
     rows = []
     for a, rel, b in heapq.nlargest(6, edges, key=priority):
-        if not scores[a] + scores[b] and rows:
+        if not scores[a] + scores[b]:
             break
         rows.append([*nodes[a], rel, *nodes[b]])
     if not rows:
-        rows = [nodes[k] for k in sorted(scores, key=scores.get, reverse=True)[:5]]
+        rows = [nodes[k] for k in sorted(scores, key=scores.get, reverse=True)[:5] if scores[k]]
     return rows
+
+
+def declarations(db, repo, hashes, request):
+    # Bound the cold lookup even when many different worktrees share a repository.
+    candidates = db.execute("""SELECT digest, hashes FROM sources JOIN graphs USING(repo,digest)
+                               WHERE repo=? ORDER BY created DESC LIMIT 3""", (repo,))
+    best = set()
+    for digest, packed in candidates:
+        previous = json.loads(zlib.decompress(packed))
+        common = {p for p, h in hashes.items() if previous.get(p) == h}
+        if len(common) > len(best):
+            best, selected = common, digest
+    if not best:
+        return []
+    row = db.execute("SELECT data FROM graphs WHERE repo=? AND digest=?", (repo, selected)).fetchone()
+    return rank(row[0], request, best) if row else []
 
 
 def verified_commit(root, paths, digest):
@@ -302,27 +359,33 @@ def verified_commit(root, paths, digest):
 def query(db, job, request, portable=None, metadata=None):
     root = Path(job["path"]).resolve()
     before = stamp(root)
-    hit = db.execute("SELECT digest FROM fingerprints WHERE repo=? AND stamp=?",
+    hit = db.execute("SELECT digest FROM fingerprints JOIN graphs USING(repo,digest) WHERE repo=? AND stamp=?",
                      (job["repo"], before)).fetchone()
+    hashes = {}
     if hit and (portable is None or listed(root).count(b"\0") > 128):
         portable = None
         digest = hit[0]
     else:
         install()
-        digest, paths = inventory(root)
+        digest, paths = inventory(root, hashes)
     if metadata is not None:
         metadata["digest"] = digest
     row = db.execute("SELECT data FROM graphs WHERE repo=? AND digest=?",
                      (job["repo"], digest)).fetchone()
-    if not row:
-        return []
-    rows = rank(row[0], request)
+    if row:
+        rows = rank(row[0], request)
+    else:
+        rows = declarations(db, job["repo"], hashes, request)
+    if metadata is not None:
+        metadata["state"] = ("ready" if rows else "no_match") if row else (
+            "declarations" if rows else "cold")
     changed = stamp(root) != before if before else inventory(root)[0] != digest
     if changed:
         if metadata is not None:
             metadata.pop("digest", None)
+            metadata["state"] = "changed"
         return []
-    if portable is not None:
+    if portable is not None and row:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             portable["commit"] = verified_commit(root, paths, digest)
     return rows
@@ -340,24 +403,76 @@ def status(db, repo):
                sum(bytes) AS bytes FROM runs WHERE repo=? AND created>=unixepoch()-2592000
         GROUP BY model,injected""", (repo,))]
     hits = db.execute("SELECT hits FROM lookups WHERE repo=?", (repo,)).fetchone()
+    delivery = [dict(row) for row in db.execute("""
+        SELECT state, count(*) AS runs, sum(queried) AS queried, sum(answered) AS answered
+        FROM delivery JOIN runs USING(repo,execution)
+        WHERE repo=? AND created>=unixepoch()-2592000 GROUP BY state ORDER BY state""", (repo,))]
     matches = [dict(row) for row in db.execute("""
         WITH paired AS (
           SELECT model, comparison,
                  avg(inputs) FILTER (WHERE injected=0) AS baseline,
                  avg(inputs) FILTER (WHERE injected=1) AS assisted
-          FROM runs WHERE repo=? AND created>=unixepoch()-2592000
+          FROM runs LEFT JOIN delivery USING(repo,execution)
+          WHERE repo=? AND created>=unixepoch()-2592000 AND coalesce(answered,0)=0
                AND comparison IS NOT NULL AND inputs IS NOT NULL
           GROUP BY model, comparison
         )
         SELECT model, count(*) AS tasks, round(avg(baseline-assisted)) AS difference
         FROM paired WHERE baseline IS NOT NULL AND assisted IS NOT NULL GROUP BY model
     """, (repo,))]
-    return dict(trees=trees, runs=runs, comparisons=matches, lookups=hits[0] if hits else 0)
+    return dict(trees=trees, runs=runs, comparisons=matches, delivery=delivery,
+                lookups=hits[0] if hits else 0)
+
+
+def receipt(repo, execution, answered):
+    # Tiny, empty markers in the shared sandbox scratch area. Never use a path
+    # from the repository, prompt or agent environment. No transcript data.
+    if not sys.platform.startswith("linux") or not execution:
+        return None
+    try:
+        if str(uuid.UUID(repo)) != repo or str(uuid.UUID(execution)) != execution:
+            return None
+    except ValueError:
+        return None
+    return Path("/tmp") / f"vk-graphify-{execution}-{repo}-{int(answered)}"
+
+
+def note_query(repo, answered):
+    path = receipt(repo, os.environ.get("VK_EXECUTION_PROCESS_ID"), answered)
+    if path:
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        return True
+    return False
+
+
+def consume(repo, execution, answered):
+    path = receipt(repo, execution, answered)
+    if path:
+        with contextlib.suppress(OSError):
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_size:
+                path.unlink()
+                return True
+    return False
 
 
 def record(db, runs):
     with db:
-        db.executemany("INSERT OR REPLACE INTO runs VALUES(?,?,unixepoch(),?,?,?,?,?,?)", runs)
+        for run in runs:
+            db.execute("INSERT OR REPLACE INTO runs VALUES(?,?,unixepoch(),?,?,?,?,?,?)", run[:8])
+            if len(run) > 8:
+                repo, execution = run[:2]
+                hit = consume(repo, execution, True)
+                attempted = consume(repo, execution, False) or hit
+                db.execute("""INSERT INTO delivery VALUES(?,?,?,?,?)
+                    ON CONFLICT(repo,execution) DO UPDATE SET
+                    queried=max(queried,excluded.queried), answered=max(answered,excluded.answered)""",
+                           (repo, execution, run[8], attempted, hit))
 
 
 def main():
@@ -368,12 +483,15 @@ def main():
     if hasattr(os, "nice"):
         os.nice(10)
     if len(sys.argv) > 1:
-        db = database(read_only=True)
-        # Agents can only query the checkout they are currently in.
-        root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
         repo = sys.argv[1]
-        rows = query(db, {"repo": repo, "path": root}, " ".join(sys.argv[2:]))
-        if rows:
+        rows = []
+        try:
+            db = database(read_only=True)
+            root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+            rows = query(db, {"repo": repo, "path": root}, " ".join(sys.argv[2:]))
+        finally:
+            noted = note_query(repo, bool(rows))
+        if rows and not noted:
             with contextlib.suppress(sqlite3.Error), contextlib.closing(database()) as writer_db, writer_db:
                 writer_db.execute("""INSERT INTO lookups VALUES(?,1) ON CONFLICT(repo)
                               DO UPDATE SET hits=hits+1""", (repo,))
@@ -389,13 +507,17 @@ def main():
         return status(db, req["repo"])
     elif op == "context":
         rows = []
-        result = {"rows": rows}
+        result = {"rows": rows, "states": []}
         portable = result if req.get("verify") and len(req["jobs"]) == 1 else None
         for job in req["jobs"]:
+            info = {}
             try:
-                rows.append(query(db, job, req["prompt"], portable, result) if not Path(job["path"]).is_symlink() else [])
+                rows.append(query(db, job, req["prompt"], portable, info) if not Path(job["path"]).is_symlink() else [])
             except (OSError, ValueError, subprocess.SubprocessError, OverflowError):
                 rows.append([])
+            result["states"].append(info.get("state", "unavailable"))
+            if len(req["jobs"]) == 1 and "digest" in info:
+                result["digest"] = info["digest"]
         return result
     elif op == "record":
         record(db, req["runs"])

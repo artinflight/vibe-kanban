@@ -50,6 +50,12 @@ export interface GraphifyStatus {
     bytes: number;
   }[];
   comparisons: { model: string; tasks: number; difference: number }[];
+  delivery?: {
+    state: string;
+    runs: number;
+    queried: number;
+    answered: number;
+  }[];
   lookups: number;
 }
 

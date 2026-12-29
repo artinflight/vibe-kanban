@@ -3112,6 +3112,9 @@ impl ContainerService for LocalContainerService {
                 }
             }
         }
+        if let Some(run) = &graphify {
+            run.recheck(executor_action);
+        }
         let repo_names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
         let repo_context = RepoContext::new(current_dir.clone(), repo_names);
 

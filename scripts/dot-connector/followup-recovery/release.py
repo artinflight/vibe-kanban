@@ -20,8 +20,11 @@ DATABASE = Path.home() / '.local/share/vibe-kanban-green-xdg/vibe-kanban/db.v2.s
 CALLERS = {
     'adapter.py': '4b630485d65206897b8ed8419a16a9151be6ed17b8b825d6b00094a30428382c',
     'codex_selection.py': '6dfae5fa5e1673a8fc65fc4f841c14e914d95c6e35634f858ab827957e19605d',
-    'dot_followup_dispatch.py': '847ed834dab0de23496441d36933cc6f45398cc8d8c15a8b11dae9a49c31c9ad',
 }
+
+DOT = 'dot_followup_dispatch.py'
+DOT_ORIGINAL = '847ed834dab0de23496441d36933cc6f45398cc8d8c15a8b11dae9a49c31c9ad'
+DOT_GUARDED = '86f6fea9225f533e70eed207635fa41bcf7ce7425d9493eecb1f637b23aeb096'
 MODULES = ('followup_boundary.py', 'followup_binding.py', 'followup_checkout.py', 'followup_dispatch.py')
 SERVICES = ('vk-followup-observer.socket', 'vk-followup-observer@.service',
             'vk-followup-binding.service')
@@ -41,12 +44,25 @@ def fingerprint(files):
                           sort_keys=True).encode())
 
 
+def guarded_dispatch(source):
+    """Patch only the reviewed private variant, retaining routing and WakeWatch receipts."""
+    if sha(source) == DOT_GUARDED:
+        return source
+    require(sha(source) == DOT_ORIGINAL, 'Review the changed Dot dispatch contract')
+    anchor = b"    try:\n        queue = api.http_get(f'/api/sessions/{sid}/queue')"
+    guard = b'    from followup_dispatch import reject_delivery_probe\n    reject_delivery_probe(prompt)\n'
+    result = source.replace(anchor, guard + anchor)
+    require(sha(result) == DOT_GUARDED, 'Unexpected Dot dispatch transformation')
+    return result
+
+
 def payload(folder):
     require(re.fullmatch(r'/mnt/vk-storage/[-a-zA-Z0-9_./]+', str(folder))
             and folder.resolve(strict=True) == folder and SSD.is_mount()
             and folder.stat().st_uid == os.getuid() and not folder.stat().st_mode & 0o077,
             'Expected a private mounted Green data directory')
     result = {LIVE / n: (ROOT / n).read_bytes() for n in MODULES}
+    result[LIVE / DOT] = guarded_dispatch((LIVE / DOT).read_bytes())
     for name in SERVICES:
         if name.endswith('binding.service'):
             template = (ROOT / (name + '.in')).read_text()
@@ -64,7 +80,10 @@ def installed(paths):
         require(path.is_file() and not path.is_symlink() and path.stat().st_uid == os.getuid()
                 and path.stat().st_nlink == 1 and not path.stat().st_mode & 0o022,
                 'Expected the existing owner-controlled Green overlay')
-    return {p: p.read_bytes() for p in paths}
+    files = {p: p.read_bytes() for p in paths}
+    if LIVE / DOT in files:
+        guarded_dispatch(files[LIVE / DOT])
+    return files
 
 
 def install(desired, before, expected, backup):

@@ -8,6 +8,11 @@ The [previous runbook](deployment-history/20261030-before-reconciliation/VK_AGEN
 is retained as history, including earlier incidents and UI regression checklists.
 Its old service names, install paths and commands are not current authority.
 
+Use read-only evidence on real conversations. Run delivery probes only in
+isolated test fixtures. Never select a queued or WakeWatch-armed session,
+even for a reply-only check. An empty Vibe queue cannot rule out a production
+reservation. Follow [delivery test isolation](scripts/dot-connector/followup-recovery/README.md#delivery-test-isolation).
+
 1. Discover actual serving process/hash, public route/assets, data inode/target,
    service environment and protected-reader identity. Do not infer build identity
    from 0.1.42. Preserve dirty canonical work; branch from current operator staging

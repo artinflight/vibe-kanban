@@ -249,6 +249,34 @@ class Receipts(unittest.TestCase):
         self.post = patch.object(dispatch, 'post', return_value=dict(status='started', session_id=SID,
                                                                   request_id=RID, execution_id=EID)).start()
 
+    def test_no_live_delivery_checks_even_when_vibe_queue_empty(self):
+        for prompt in ('Dot connector delivery verification only. Reply with exactly TEST.',
+                       '  DOT follow-up\n delivery VERIFICATION only. Reply with TEST.',
+                       'Harmless delivery validation only. No tools.',
+                       'Harmless delivery check only. Reply with TEST.',
+                       'Transport recovery check only. Reply with TEST.',
+                       '[verification] check'):
+            with self.subTest(prompt=prompt), self.assertRaisesRegex(ValueError, 'isolated fixture'):
+                dispatch.dispatch(self.api, dict(self.args, prompt=prompt))
+        self.api.http_get.assert_not_called()
+        self.prepared.assert_not_called()
+        self.post.assert_not_called()
+        self.assertFalse(dispatch.JOURNAL.exists())
+
+    def test_probe_receipt_reconciliation_still_precedes_guard(self):
+        prompt = 'Dot connector delivery verification only. Reply with exactly TEST.'
+        with patch.object(dispatch, 'saved_receipt', return_value=dispatch.unknown(SID, RID)):
+            result = dispatch.dispatch(self.api, dict(self.args, prompt=prompt))
+        self.assertEqual(result['status'], 'unknown')
+        self.api.http_get.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_real_work_and_production_wake_are_not_probes(self):
+        for prompt in ('Investigate the "Delivery check only" rejection.',
+                       'Delivery check failed, please investigate.',
+                       '[storage-response id] [Production queue] Check aif-production status id'):
+            dispatch.reject_delivery_probe(prompt)
+
     def test_edit_during_preparation_prevents_submission(self):
         self.draft.side_effect = [dict(payload={'data': 'one'}), dict(payload={'data': 'two'})]
         with self.assertRaisesRegex(ValueError, 'draft changed'):

@@ -1163,16 +1163,25 @@ impl Codex {
         }
     }
 
+    fn add_graph_context(
+        params: &mut ThreadStartParams,
+        env: &ExecutionEnv,
+        pilot: Option<&laptop::Pilot>,
+    ) {
+        if let Some(run) = &env.graphify
+            && let Some(context) = run.render(pilot.map(|p| p.commit.as_str()))
+        {
+            let instructions = params.developer_instructions.get_or_insert_default();
+            instructions.push_str("\n\n");
+            instructions.push_str(&context);
+        }
+    }
+
     fn prepare_delegation(
         params: &mut ThreadStartParams,
         routing: Option<&crate::routing::RoutingDecision>,
         env: &ExecutionEnv,
     ) {
-        if let Some(context) = env.graphify.as_ref().and_then(|run| run.guidance()) {
-            let instructions = params.developer_instructions.get_or_insert_default();
-            instructions.push_str("\n\n");
-            instructions.push_str(&context);
-        }
         if routing.is_some_and(|d| d.mode != crate::routing::RoutingMode::Manual)
             && env.capacity.is_none()
         {
@@ -1267,7 +1276,8 @@ impl Codex {
         {
             params.service_tier = Some(None); // Explicitly clear a resumed Fast setting.
         }
-        if laptop::Pilot::for_job(env).await?.is_some() {
+        let pilot = laptop::Pilot::for_job(env).await?;
+        if pilot.is_some() {
             if !matches!(action, CodexSessionAction::Chat { .. }) {
                 return Err(std::io::Error::other("Laptop pilot supports chat only").into());
             }
@@ -1283,6 +1293,9 @@ impl Codex {
             command_parts,
             env,
             move |client, _| async move {
+                // Consume the prefetch only after native initialization. The
+                // Laptop relay gets commit-bound data without host commands.
+                Self::add_graph_context(&mut params, &telemetry_env, pilot.as_ref());
                 match action {
                     CodexSessionAction::Chat { prompt } => {
                         Self::launch_codex_agent(

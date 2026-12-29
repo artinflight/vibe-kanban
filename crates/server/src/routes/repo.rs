@@ -60,6 +60,10 @@ pub async fn register_repo(
         )
         .await?;
 
+    executors::graphify::enqueue(
+        executors::graphify::Checkout::base(repo.id, repo.path.clone()),
+        true,
+    );
     Ok(ResponseJson(ApiResponse::success(repo)))
 }
 
@@ -77,6 +81,10 @@ pub async fn init_repo(
         )
         .await?;
 
+    executors::graphify::enqueue(
+        executors::graphify::Checkout::base(repo.id, repo.path.clone()),
+        true,
+    );
     Ok(ResponseJson(ApiResponse::success(repo)))
 }
 

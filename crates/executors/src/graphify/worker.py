@@ -32,12 +32,14 @@ def database(read_only=False):
         CREATE TABLE IF NOT EXISTS graphs(
           repo TEXT, digest TEXT, created INTEGER, files INTEGER, indexed INTEGER,
           nodes INTEGER, edges INTEGER, data BLOB, PRIMARY KEY(repo,digest));
+        CREATE TABLE IF NOT EXISTS fingerprints(
+          repo TEXT, tree TEXT, stamp TEXT, digest TEXT, PRIMARY KEY(repo,tree));
         CREATE TABLE IF NOT EXISTS health(
           repo TEXT, tree TEXT, state TEXT, checked INTEGER, digest TEXT,
           PRIMARY KEY(repo,tree));
         CREATE TABLE IF NOT EXISTS runs(
           repo TEXT, execution TEXT, created INTEGER, injected INTEGER, bytes INTEGER,
-          inputs INTEGER, cached INTEGER, model TEXT, PRIMARY KEY(repo,execution));
+          inputs INTEGER, cached INTEGER, model TEXT, comparison TEXT, PRIMARY KEY(repo,execution));
         CREATE TABLE IF NOT EXISTS lookups(
           repo TEXT PRIMARY KEY, hits INTEGER);
     """)
@@ -64,7 +66,9 @@ def install(bootstrap=False):
         if not bootstrap:
             raise FileNotFoundError("indexer unavailable")
         with tempfile.TemporaryDirectory(dir=HOME) as tmp:
-            uv = shutil.which("uv")
+            os.environ.update(UV_CONCURRENT_INSTALLS="1", UV_CONCURRENT_DOWNLOADS="2",
+                              UV_CONCURRENT_BUILDS="1", RAYON_NUM_THREADS="1", TOKIO_WORKER_THREADS="1")
+            uv = os.environ.get("VK_GRAPHIFY_UV") or shutil.which("uv")
             cmd = ([uv, "--no-config", "pip", "install", "--python", sys.executable]
                    if uv else [sys.executable, "-I", "-m", "pip", "--isolated", "install"])
             subprocess.run(cmd + ["--only-binary", ":all:", "--require-hashes",
@@ -75,14 +79,60 @@ def install(bootstrap=False):
         sys.path.insert(0, str(target))
 
 
-def inventory(root):
-    # Use the actual checkout bytes, even for staged, assume-unchanged and new files.
+def listed(root):
     if not root.is_absolute() or not (root / ".git").exists():
         raise ValueError("missing checkout")
-    raw = subprocess.check_output([
+    return subprocess.check_output([
         "git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files",
         "--cached", "--others", "--exclude-standard", "-z"
     ], timeout=15)
+
+
+def stamp(root):
+    """Fast local change check. Never share stat identities across checkouts."""
+    if not sys.platform.startswith("linux"):
+        return None  # Windows ctime is a creation time.
+    raw = listed(root)
+    key = hashlib.sha256(os.fsencode(root) + b"\0" + raw)
+    directories = {root}
+    for name in raw.split(b"\0"):
+        if not name:
+            continue
+        path = root / os.fsdecode(name)
+        directories.add(path.parent)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            key.update(b"missing")
+            continue
+        key.update(repr((info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                         info.st_mtime_ns, info.st_ctime_ns)).encode())
+    # Ignore files can themselves be untracked or ignored.
+    seen = set()
+    for directory in directories:
+        while directory not in seen and directory.is_relative_to(root):
+            seen.add(directory)
+            if directory == root:
+                break
+            directory = directory.parent
+    for directory in sorted(seen):
+        if directory.is_symlink():
+            return None
+        for name in (".gitignore", ".graphifyignore", ".graphifyrc"):
+            try:
+                info = (directory / name).lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            key.update(os.fsencode(directory / name))
+            key.update(repr((info.st_ino, info.st_ctime_ns, info.st_mtime_ns)).encode())
+    return key.hexdigest()
+
+
+def inventory(root):
+    # Hash actual bytes for new or changed checkouts, including staged and new files.
+    raw = listed(root)
     from graphify.detect import CODE_EXTENSIONS, _is_sensitive, ignored_predicate
     ignored = ignored_predicate(root)
     paths = []
@@ -120,7 +170,11 @@ def extract(root, files, cache):
     cache.mkdir(parents=True, exist_ok=True)
     layout = cache / "layout"
     refresh = not layout.exists() or layout.read_text() != shape.hexdigest()
-    layout.unlink(missing_ok=True)
+    # A killed first extraction can reuse completed per-file entries on retry.
+    if not layout.exists():
+        layout.write_text(shape.hexdigest())
+    elif refresh:
+        layout.write_text("rebuilding")
     # Equal size/mtime in two worktrees is not proof of equal content.
     (cache / "graphify-out/cache/stat-index.json").unlink(missing_ok=True)
     result = parse(paths, root=root, cache_root=cache, parallel=False,
@@ -165,6 +219,12 @@ def refresh(db, job):
             if not (root / ".git").exists():
                 health(db, job, "missing")
                 return
+            before = stamp(root)
+            hit = db.execute("""SELECT digest FROM fingerprints JOIN graphs USING(repo,digest)
+                                WHERE repo=? AND stamp=?""", (repo, before)).fetchone()
+            if hit:
+                health(db, job, "ready", hit[0])
+                return
             install(bootstrap=True)
             digest, files = inventory(root)
             if not db.execute("SELECT 1 FROM graphs WHERE repo=? AND digest=?",
@@ -172,14 +232,19 @@ def refresh(db, job):
                 health(db, job, "indexing")
                 cache = HOME / "ast" / repo
                 result = extract(root, files, cache)
-                if inventory(root)[0] != digest:
+                if (before and stamp(root) != before) or inventory(root)[0] != digest:
                     health(db, job, "changed")
                     return
                 with db:
                     db.execute("INSERT OR REPLACE INTO graphs VALUES(?,?,?,?,?,?,?,?)",
                                (repo, digest, int(time.time()), len(files), *result))
+            if before and stamp(root) != before:
+                health(db, job, "changed")
+                return
+            health(db, job, "ready", digest)
             with db:
-                health(db, job, "ready", digest)
+                db.execute("INSERT OR REPLACE INTO fingerprints VALUES(?,?,?,?)",
+                           (repo, job["tree"] or "base", before, digest))
                 db.execute("UPDATE graphs SET created=? WHERE repo=? AND digest=?",
                            (int(time.time()), repo, digest))
                 db.execute("""DELETE FROM graphs WHERE rowid IN
@@ -187,6 +252,8 @@ def refresh(db, job):
                      LIMIT -1 OFFSET 12)""", (repo,))
                 db.execute("DELETE FROM health WHERE checked < unixepoch()-604800")
                 db.execute("DELETE FROM runs WHERE created < unixepoch()-2592000")
+                db.execute("""DELETE FROM fingerprints WHERE NOT EXISTS
+                    (SELECT 1 FROM health h WHERE h.repo=fingerprints.repo AND h.tree=fingerprints.tree)""")
         except OverflowError:
             health(db, job, "over_budget")
         except Exception:
@@ -201,7 +268,7 @@ def terms(value):
 def rank(data, request):
     nodes, edges = json.loads(zlib.decompress(data))
     words = terms(request)
-    file_scores = {path: len(words & terms(path)) for path, _ in nodes.values()}
+    file_scores = {path: len(words & terms(path)) for path in {v[0] for v in nodes.values()}}
     scores = {k: 4 * len(words & terms(v[1])) + file_scores[v[0]]
               for k, v in nodes.items()}
     def priority(edge):
@@ -217,16 +284,48 @@ def rank(data, request):
     return rows
 
 
-def query(db, job, request):
+def verified_commit(root, paths, digest):
+    """Portable hints must derive solely from code in the approved Git snapshot."""
+    if len(paths) > 128:
+        return None
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], timeout=5)
+    commit = git("rev-parse", "--verify", "HEAD").decode().strip()
+    verified = hashlib.sha256()
+    for path in paths:
+        name = path.relative_to(root).as_posix()
+        blob = git("cat-file", "blob", commit + ":" + name)
+        verified.update(os.fsencode(name) + b"\0" + hashlib.sha256(blob).digest())
+    return commit if verified.hexdigest() == digest else None
+
+
+def query(db, job, request, portable=None, metadata=None):
     root = Path(job["path"]).resolve()
-    install()
-    digest, _ = inventory(root)
+    before = stamp(root)
+    hit = db.execute("SELECT digest FROM fingerprints WHERE repo=? AND stamp=?",
+                     (job["repo"], before)).fetchone()
+    if hit and (portable is None or listed(root).count(b"\0") > 128):
+        portable = None
+        digest = hit[0]
+    else:
+        install()
+        digest, paths = inventory(root)
+    if metadata is not None:
+        metadata["digest"] = digest
     row = db.execute("SELECT data FROM graphs WHERE repo=? AND digest=?",
                      (job["repo"], digest)).fetchone()
     if not row:
         return []
     rows = rank(row[0], request)
-    return rows if inventory(root)[0] == digest else []
+    changed = stamp(root) != before if before else inventory(root)[0] != digest
+    if changed:
+        if metadata is not None:
+            metadata.pop("digest", None)
+        return []
+    if portable is not None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            portable["commit"] = verified_commit(root, paths, digest)
+    return rows
 
 
 def status(db, repo):
@@ -241,14 +340,31 @@ def status(db, repo):
                sum(bytes) AS bytes FROM runs WHERE repo=? AND created>=unixepoch()-2592000
         GROUP BY model,injected""", (repo,))]
     hits = db.execute("SELECT hits FROM lookups WHERE repo=?", (repo,)).fetchone()
-    return dict(trees=trees, runs=runs, lookups=hits[0] if hits else 0)
+    matches = [dict(row) for row in db.execute("""
+        WITH paired AS (
+          SELECT model, comparison,
+                 avg(inputs) FILTER (WHERE injected=0) AS baseline,
+                 avg(inputs) FILTER (WHERE injected=1) AS assisted
+          FROM runs WHERE repo=? AND created>=unixepoch()-2592000
+               AND comparison IS NOT NULL AND inputs IS NOT NULL
+          GROUP BY model, comparison
+        )
+        SELECT model, count(*) AS tasks, round(avg(baseline-assisted)) AS difference
+        FROM paired WHERE baseline IS NOT NULL AND assisted IS NOT NULL GROUP BY model
+    """, (repo,))]
+    return dict(trees=trees, runs=runs, comparisons=matches, lookups=hits[0] if hits else 0)
+
+
+def record(db, runs):
+    with db:
+        db.executemany("INSERT OR REPLACE INTO runs VALUES(?,?,unixepoch(),?,?,?,?,?,?)", runs)
 
 
 def main():
     if sys.platform == "linux":
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
-        resource.setrlimit(resource.RLIMIT_CPU, (180, 185))
+        resource.setrlimit(resource.RLIMIT_CPU, (360, 365))
     if hasattr(os, "nice"):
         os.nice(10)
     if len(sys.argv) > 1:
@@ -267,26 +383,35 @@ def main():
     op = req["op"]
     if op == "refresh":
         refresh(db, req)
+    elif op == "failed":
+        health(db, req, "unavailable")
     elif op == "status":
         return status(db, req["repo"])
     elif op == "context":
         rows = []
+        result = {"rows": rows}
+        portable = result if req.get("verify") and len(req["jobs"]) == 1 else None
         for job in req["jobs"]:
             try:
-                rows.append(query(db, job, req["prompt"]) if not Path(job["path"]).is_symlink() else [])
+                rows.append(query(db, job, req["prompt"], portable, result) if not Path(job["path"]).is_symlink() else [])
             except (OSError, ValueError, subprocess.SubprocessError, OverflowError):
                 rows.append([])
-        return rows
+        return result
     elif op == "record":
-        with db:
-            db.executemany("INSERT OR REPLACE INTO runs VALUES(?,?,unixepoch(),?,?,?,?,?)",
-                           req["runs"])
+        record(db, req["runs"])
 
 
-if __name__ == "__main__":
+def respond():
     try:
-        print(json.dumps(main(), ensure_ascii=True))
+        # Graphify prints AST progress to stdout. Reserve it for one JSON value.
+        with contextlib.redirect_stdout(sys.stderr):
+            result = main()
+        print(json.dumps(result, ensure_ascii=True))
     except Exception:
         if len(sys.argv) == 1:
             raise
         print("[]")
+
+
+if __name__ == "__main__":
+    respond()

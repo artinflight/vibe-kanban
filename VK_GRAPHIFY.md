@@ -12,7 +12,10 @@ worktrees five seconds after background services start and every 15 minutes
 thereafter. Launch and completion of coding actions prioritize the actual workspace
 checkouts. A single writer coalesces duplicate pending requests. Three concurrent
 readers can prefetch context or answer status requests. Launch never waits for a
-scan, installation or query. QA mocks, scripts and exact fixed launches are excluded.
+scan, installation or query. QA mocks, scripts, exact fixed launches and protected
+worker or provider handoffs are excluded from context injection. Native slash commands retain their payloads.
+Codex gets guidance on its own instruction channel, including goals and reviews.
+Other executors receive a bounded suffix on ordinary coding and review prompts.
 
 The executor embeds the Python adapter and the hash lock for
 [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.137. Each execution host
@@ -25,11 +28,16 @@ Unavailable dependencies leave execution available. A later refresh retries.
 On MCP the cache belongs on the mounted SSD under
 `/mnt/vk-storage/vibe-graphify/v1`. Other machines use the OS cache directory.
 Every host running this backend indexes its own checked-out bytes. The machine
-selector routes status to the selected host. Never send dirty files, graphs or
-credentials to another worker to warm its cache. A coding agent launched through
+selector routes status to the selected host. No dirty files, graph database or credentials
+are transferred to warm another machine's cache. A coding agent launched through
 the host executor uses the same mechanism on MCP, Desktop or Laptop. Separate
 maintenance converters and externally invoked shells do not run that executor.
-The history conversion worker queue is not a general coding agent transport.
+The history conversion queue handles maintenance only. No Desktop coding relay
+was present in the reviewed staging revision. The read-only [Laptop pilot](VK_LAPTOP_CODEX_PILOT.md)
+receives portable hints only when every selected source matches the Git blobs at
+the exact approved commit. No MCP-local command or new tool travels with it.
+Missing or late hints leave the original transport unchanged. Preserve the
+separate pilot activation, release package and verification steps.
 
 Only Git-listed regular source files that pass Graphify's ignore and sensitive-file
 checks participate. Content and relative paths identify snapshots within a
@@ -58,11 +66,38 @@ mean the launcher supplied graph context. Other runs may still make explicit
 queries. Read-only sandboxes can query without recording a lookup. The input count
 includes cached input. Missing telemetry stays unknown. A multi-repo execution is
 represented in each participating repository, so totals cannot be added across
-repositories. The figures are observational. To measure attributable savings,
+repositories. The comparison uses only single-repository
+initial requests with a matching hash of the initial action and source inventory,
+the same model, and observed input on both sides. It reports the mean difference
+between groups with and without inline rows. No prompt or source bytes are stored
+in the usage records. The figures are observational. To measure attributable savings,
 compare matched isolated runs using the same revision, model, reasoning settings,
 task and acceptance criteria with and without graph context. Subtract the measured
 graph-run input from the measured baseline, including context and query outputs.
 Do not equate indexed bytes with avoided tokens or replay production conversations.
+
+## Source validation on December 29
+
+The task branch incorporated fork/staging `5e64e489c`. An isolated frozen copy
+of merge `437b6f312` with the SQL-enabled adapter yielded 29,058 nodes and 76,094
+edges across 2,298 of 2,755 eligible files. Files without extracted nodes remain
+outside the indexed count. The repeat lookup for `CodingAgentInitialRequest`
+improved from 5.44 to 0.89 seconds with Linux checkout metadata validation.
+This measured a single warm lookup on MCP. The first
+260-second cold test timed out. The bounded retry completed with the longer
+background deadline. No production token savings have been established.
+
+Formatting and Ops checks passed. The server, local deployment and executor crates
+and their tests passed offline acceptance-profile type checking. The existing
+unused mutable binding in the services remote client still produces a warning.
+Seven Graphify, 42 Laptop, 37 advisory worker, 12 issue workflow and nine routing
+tests passed. Four settings card render fixtures passed with mocked host data.
+Three Rust module tests and a Rust-to-worker protocol check ran in an isolated harness with a
+synthetic action. They exercised native counters, pin and scope checks, automatic
+indexing, inline context and persisted metrics. The protocol check found and
+verified a fix for Graphify progress output interfering with JSON framing.
+Live delivery, physical workers, browser acceptance, full workspace tests and the
+release baseline remain separate gates.
 
 ## Verification before rollout
 

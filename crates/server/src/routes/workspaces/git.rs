@@ -382,7 +382,14 @@ pub async fn force_push_workspace_branch(
     Ok(ResponseJson(ApiResponse::success(())))
 }
 
+#[derive(Deserialize)]
+pub struct BranchStatusQuery {
+    #[serde(default)]
+    for_send: bool,
+}
+
 pub async fn get_workspace_branch_status(
+    axum::extract::Query(query): axum::extract::Query<BranchStatusQuery>,
     Extension(workspace): Extension<Workspace>,
     State(deployment): State<DeploymentImpl>,
 ) -> Result<ResponseJson<ApiResponse<Vec<RepoBranchStatus>>>, ApiError> {
@@ -414,10 +421,20 @@ pub async fn get_workspace_branch_status(
                 acc
             });
 
+    if query.for_send && (repositories.is_empty() || repositories.len() != target_branches.len()) {
+        return Err(ApiError::Conflict(
+            "Workspace repository inventory changed".into(),
+        ));
+    }
     let mut results = Vec::with_capacity(repositories.len());
 
     for repo in repositories {
         let Some(target_branch) = target_branches.get(&repo.id).cloned() else {
+            if query.for_send {
+                return Err(ApiError::Conflict(
+                    "Workspace repository inventory changed".into(),
+                ));
+            }
             continue;
         };
 
@@ -434,6 +451,20 @@ pub async fn get_workspace_branch_status(
         let status = match tokio::time::timeout(
             GIT_STATUS_TIMEOUT,
             tokio::task::spawn_blocking(move || -> Result<BranchStatus, GitServiceError> {
+                if query.for_send {
+                    // Do not let remote comparison or unrelated worktree counts
+                    // erase the local operation, index and HEAD evidence.
+                    let local = git.send_status(&worktree_path_for_status, &workspace_branch)?;
+                    return Ok(BranchStatus {
+                        head_oid: Some(local.head_oid),
+                        is_rebase_in_progress: local.operation == Some(ConflictOp::Rebase),
+                        conflict_op: local.operation,
+                        conflicted_files: local.conflicted_files,
+                        is_target_remote: git
+                            .is_remote_branch(&repo_path, &target_branch_for_status)?,
+                        ..fallback_branch_status(target_branch_for_status, repo_merges_for_status)
+                    });
+                }
                 let head_oid = git
                     .get_head_info(&worktree_path_for_status)
                     .ok()

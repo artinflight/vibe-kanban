@@ -46,6 +46,9 @@ def database(read_only=False):
           repo TEXT PRIMARY KEY, hits INTEGER);
         CREATE TABLE IF NOT EXISTS sources(
           repo TEXT, digest TEXT, hashes BLOB, PRIMARY KEY(repo,digest));
+        CREATE TABLE IF NOT EXISTS bindings(
+          repo TEXT, tree TEXT, digest TEXT, head TEXT, verified INTEGER,
+          PRIMARY KEY(repo,tree));
         CREATE TABLE IF NOT EXISTS delivery(
           repo TEXT, execution TEXT, state TEXT, queried INTEGER, answered INTEGER,
           PRIMARY KEY(repo,execution));
@@ -253,6 +256,8 @@ def retain(db, repo):
                   (SELECT digest FROM graphs WHERE repo=?)""", (repo, repo))
     db.execute("""DELETE FROM fingerprints WHERE NOT EXISTS
         (SELECT 1 FROM health h WHERE h.repo=fingerprints.repo AND h.tree=fingerprints.tree)""")
+    db.execute("""DELETE FROM bindings WHERE NOT EXISTS
+        (SELECT 1 FROM health h WHERE h.repo=bindings.repo AND h.tree=bindings.tree)""")
     db.execute("DELETE FROM runs WHERE created < unixepoch()-2592000")
     db.execute("""DELETE FROM delivery WHERE NOT EXISTS (SELECT 1 FROM runs r
         WHERE r.repo=delivery.repo AND r.execution=delivery.execution)""")
@@ -277,8 +282,12 @@ def refresh(db, job):
             hit = db.execute("""SELECT digest FROM fingerprints JOIN graphs USING(repo,digest)
                                 WHERE repo=? AND stamp=?""", (repo, before)).fetchone()
             low_disk = shutil.disk_usage(HOME).free < 3 * 1024**3
+            tree = job["tree"] or "base"
+            head = current_commit(root)
             if hit and (low_disk or db.execute(
-                    "SELECT 1 FROM sources WHERE repo=? AND digest=?", (repo, hit[0])).fetchone()):
+                    """SELECT 1 FROM sources JOIN bindings USING(repo,digest)
+                       WHERE repo=? AND digest=? AND tree=? AND head IS ?""",
+                    (repo, hit[0], tree, head)).fetchone()):
                 health(db, job, "ready", hit[0])
                 return
             try:
@@ -289,7 +298,8 @@ def refresh(db, job):
                 health(db, job, "low_disk")
                 return
             hashes = {}
-            digest, files = inventory(root, hashes)
+            blobs = ("sha256" if len(head) == 64 else "sha1", {}) if head else None
+            digest, files = inventory(root, hashes, blobs)
             if not db.execute("SELECT 1 FROM graphs WHERE repo=? AND digest=?",
                               (repo, digest)).fetchone():
                 if low_disk:
@@ -304,11 +314,17 @@ def refresh(db, job):
                 with db:
                     db.execute("INSERT OR REPLACE INTO graphs VALUES(?,?,?,?,?,?,?,?)",
                                (repo, digest, int(time.time()), len(files), *result))
+            verified = False
+            if blobs and not low_disk:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    verified = verified_commit(root, head, blobs[1]) == head
             if (before and stamp(root) != before) or checkout(job) != root:
                 health(db, job, "changed")
                 return
             with db:
                 if not low_disk:
+                    db.execute("INSERT OR REPLACE INTO bindings VALUES(?,?,?,?,?)",
+                               (repo, tree, digest, head, verified))
                     db.execute("INSERT OR IGNORE INTO sources VALUES(?,?,?)",
                                (repo, digest, zlib.compress(json.dumps(hashes).encode(), 2)))
                 db.execute("INSERT OR REPLACE INTO fingerprints VALUES(?,?,?,?)",
@@ -394,11 +410,23 @@ def declarations(db, repo, hashes, request):
 
 
 def git_read(root, *args):
-    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args], timeout=5)
+    return subprocess.check_output(["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+                                    "-C", str(root), *args],
+                                   timeout=5, stderr=subprocess.DEVNULL)
+
+
+def current_commit(root):
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return git_read(root, "rev-parse", "--verify", "HEAD").decode().strip()
+    return None
 
 
 def verified_commit(root, commit, expected):
     """Verify all eligible bytes with one tree read, regardless of repository size."""
+    if (git_read(root, "ls-files", "--deleted", "-z")
+            or git_read(root, "diff", "--cached", "--no-ext-diff", "--no-textconv",
+                        "--name-only", "-z", "--diff-filter=D", commit, "--")):
+        return None
     missing = dict(expected)
     for item in git_read(root, "ls-tree", "-rz", commit).split(b"\0"):
         if item:
@@ -410,22 +438,18 @@ def verified_commit(root, commit, expected):
 
 
 def query(db, job, request, portable=None, metadata=None):
+    if portable is not None:
+        portable["commit"] = None
     root = checkout(job)
     before = stamp(root)
     hit = db.execute("SELECT digest FROM fingerprints JOIN graphs USING(repo,digest) WHERE repo=? AND stamp=?",
                      (job["repo"], before)).fetchone()
     hashes = {}
-    blobs = None
-    if portable is not None:
-        portable["commit"] = None
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            commit = git_read(root, "rev-parse", "--verify", "HEAD").decode().strip()
-            blobs = ("sha256" if len(commit) == 64 else "sha1", {})
-    if hit and blobs is None:
+    if hit:
         digest = hit[0]
     else:
         install()
-        digest, _ = inventory(root, hashes, blobs)
+        digest, _ = inventory(root, hashes)
     if metadata is not None:
         metadata["digest"] = digest
     row = db.execute("SELECT data FROM graphs WHERE repo=? AND digest=?",
@@ -443,9 +467,14 @@ def query(db, job, request, portable=None, metadata=None):
             metadata.pop("digest", None)
             metadata["state"] = "changed"
         return []
-    if portable is not None and row and blobs is not None:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            portable["commit"] = verified_commit(root, commit, blobs[1])
+    if portable is not None:
+        # A proof belongs to this exact inventory and commit. Never verify a
+        # different tree synchronously or send a cold declaration to a relay.
+        head = current_commit(root)
+        binding = head and row and db.execute(
+            "SELECT 1 FROM bindings WHERE repo=? AND digest=? AND head=? AND verified=1",
+            (job["repo"], digest, head)).fetchone()
+        portable["commit"] = head if binding else None
     return rows
 
 

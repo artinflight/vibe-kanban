@@ -147,6 +147,14 @@ class GraphTests(unittest.TestCase):
     def test_portable_rows_require_exact_commit_bytes(self):
         worker.refresh(self.db, self.base)
         verified = {}
+        with patch.object(worker, "verified_commit", side_effect=AssertionError):
+            self.assertTrue(worker.query(self.db, self.base, "target", verified))
+        self.assertEqual(verified["commit"], self.git("rev-parse", "HEAD").decode().strip())
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "--allow-empty", "-qm", "new head")
+        self.assertTrue(worker.query(self.db, self.base, "target", verified))
+        self.assertIsNone(verified["commit"])
+        worker.refresh(self.db, self.base)
         self.assertTrue(worker.query(self.db, self.base, "target", verified))
         self.assertEqual(verified["commit"], self.git("rev-parse", "HEAD").decode().strip())
         (self.repo / "dep.py").write_text("def private(): pass")

@@ -420,18 +420,22 @@ impl Deployment for LocalDeployment {
                             enqueue(Checkout::base(repo.id, repo.path), false);
                         }
                     }
-                    let trees = sqlx::query_as::<_, (Uuid,Uuid,String,String)>(
-                        "SELECT r.id,w.id,w.container_ref,r.name FROM workspaces w
+                    let trees = sqlx::query_as::<_, (Uuid,Uuid,String,String,String)>(
+                        "SELECT r.id,w.id,w.container_ref,r.name,r.path FROM workspaces w
                          JOIN workspace_repos wr ON wr.workspace_id=w.id
                          JOIN repos r ON r.id=wr.repo_id
                          WHERE w.container_ref IS NOT NULL AND NOT w.archived AND NOT w.worktree_deleted
                          ORDER BY w.updated_at DESC"
                     ).fetch_all(&pool).await;
                     if let Ok(trees) = trees {
-                        for (repo, workspace, root, name) in trees {
-                            if let Some(job) =
-                                Checkout::workspace(repo, workspace, root.as_ref(), &name)
-                            {
+                        for (repo, workspace, root, name, registered) in trees {
+                            if let Some(job) = Checkout::workspace(
+                                repo,
+                                workspace,
+                                root.as_ref(),
+                                &name,
+                                registered.into(),
+                            ) {
                                 enqueue(job, false);
                             }
                         }

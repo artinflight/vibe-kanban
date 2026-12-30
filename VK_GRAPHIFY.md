@@ -36,8 +36,10 @@ The history conversion queue handles maintenance only. No Desktop coding relay
 was present in the reviewed staging revision. The read-only [Laptop pilot](VK_LAPTOP_CODEX_PILOT.md)
 receives portable hints only when every selected source matches the Git blobs at
 the exact approved commit. No MCP-local command or new tool travels with it.
-Only an admitted Laptop pilot triggers portable verification. One Git tree
-read verifies the object IDs of all eligible files, including large projects.
+Background refresh checks eligible object IDs in one Git tree read and
+records a proof for the repository, inventory and commit. Only a selected
+Laptop pilot requests that proof. A different HEAD or dirty snapshot cannot
+reuse it. No per-file Git calls run during launch.
 Missing or late hints leave the original transport unchanged. Preserve the
 separate pilot activation, release package and verification steps.
 

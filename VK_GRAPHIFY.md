@@ -36,6 +36,8 @@ The history conversion queue handles maintenance only. No Desktop coding relay
 was present in the reviewed staging revision. The read-only [Laptop pilot](VK_LAPTOP_CODEX_PILOT.md)
 receives portable hints only when every selected source matches the Git blobs at
 the exact approved commit. No MCP-local command or new tool travels with it.
+Only an admitted Laptop pilot triggers portable verification. One Git tree
+read verifies the object IDs of all eligible files, including large projects.
 Missing or late hints leave the original transport unchanged. Preserve the
 separate pilot activation, release package and verification steps.
 
@@ -47,6 +49,11 @@ checks inventory again after extraction and lookup, and suppresses mismatches.
 A query during an edit can return no rows. Inline rows are launch-time hints.
 Agents should check current files and query again after changes. Graphify's AST
 coverage varies by language. The worker does not perform semantic document extraction.
+Vibe accepts a symlinked workspace checkout only when the target is a linked
+worktree listed by its registered Git repository. An automatic lookup with no
+matching symbol can show shared dependencies. A named CLI search with no
+matches still returns an empty list. Multi-repository launches share the
+context budget across checkouts.
 
 The follow-up retries a cold or aging prefetch once during launch preparation.
 It never waits on a query to start the agent. When a snapshot is missing, the
@@ -59,8 +66,9 @@ new installs and extractions stay paused.
 
 Each source file is limited to 2 MiB. A scan over 30,000 eligible files or 160 MiB
 of eligible code is deferred. The worker checks for 3 GiB free disk, runs a
-single parser, and limits Linux address space and CPU time. Twelve recent snapshots
-per repository are retained. The graph database and parse cache are disposable
+single parser, and limits Linux address space and CPU time. Each current
+checkout retains its graph. The history limit of twelve per repository applies
+only to unreferenced snapshots. The graph database and parse cache are disposable
 derived data. Do not put them in the attachment, database or source directories.
 
 ## Evaluation
@@ -73,8 +81,9 @@ execution aggregates. No graph contents or prompts are returned by this route.
 Compare the same model and comparable tasks over the 30-day window. Inline rows
 mean the launcher supplied graph context. Other runs may still make explicit
 queries. The original counter misses read-only sandbox queries. In the follow-up
-the Linux worker leaves at most two empty markers per execution and repository
-in shared scratch space, one for empty or failed queries and one for results.
+the worker leaves at most two empty markers per execution and repository
+in shared Linux scratch space or the private worker directory on other hosts,
+one for empty or failed queries and one for results.
 The recorder consumes them at completion. The delivery breakdown counts runs
 with attempts and results, independent of inline rows. It contains no query
 text or paths. A separate scratch namespace, missing execution ID, interrupted
@@ -136,6 +145,42 @@ The gateway and backend returned matching status responses for this repository.
 The sample verifies MCP. It provides no evidence of a physical Desktop or
 Laptop agent execution. Recheck all three hosts after release, including
 actual query results and delivery state for completed runs.
+
+## December 30 release handoff
+
+At 01:42 UTC the December 29 writer had recorded all 40 completed coding turns.
+Three received inline context across three repositories. Of 312 worktrees
+marked ready, 92 had already lost their graph to the previous retention limit.
+Four base graphs were also evicted. A registered symlink accounted for the
+remaining unavailable worktree. After storage recovered, 18 base paths and
+47 workspace paths remained absent or lacked Git metadata. Leave their
+registrations in place. Do not manufacture repositories to clear the count.
+
+Nightly is reclaiming storage independently. Preserve the active graph cache
+and its linked locked runtime throughout recovery. Confirm the SSD is mounted,
+free space exceeds the release and worker floors, and the live wheel binding
+resolves. The worker can provision its own locked directory if an old runtime
+link becomes dangling. Do not modify the running worker or launch a second writer.
+
+The external owner must compose current private inputs and live repairs,
+preserve the paired frontend and fallback, and follow the restart protocol.
+Run this read-only check from the released source on each execution host,
+using the exact writer start timestamp with timezone and its actual SQLite path.
+
+```sh
+python3 -IB scripts/check-graphify-release.py --cache "$GRAPH_CACHE" \
+  --database "$WRITER_DB" --since "$WRITER_STARTED_UTC"
+```
+
+The report counts completed coding turns once even in multi-repository
+workspaces. The delivery breakdown counts repository records. On old writers,
+unobserved delivery is unknown. Wait for the initial sweep. Reconcile missing,
+empty and excluded checkouts separately. Require the adapter match, verify
+fresh populated graphs without recurring evictions, and reconcile completed
+turn IDs with the counters. Verify actual inline rows and direct query results
+on an ordinary eligible turn. Check the repository settings on the same host.
+An inline row confirms delivery only. Use observed matching inputs to assess
+savings. Do not infer throughput on another host or claim savings from bytes.
 
 ## Verification before rollout
 

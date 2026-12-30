@@ -69,6 +69,10 @@ def writer():
 def install(bootstrap=False):
     version = hashlib.sha256(LOCK.read_bytes()).hexdigest()[:16]
     target = HOME / f"lib-{sys.implementation.cache_tag}-{version}"
+    # A release may reuse a qualified runtime via a link. If the previous
+    # release is retired, bootstrap locally without modifying its binding.
+    if target.is_symlink() and not target.is_dir():
+        target = HOME / (target.name + "-local")
     if not target.exists():
         if not bootstrap:
             raise FileNotFoundError("indexer unavailable")
@@ -101,14 +105,15 @@ def stamp(root):
         return None  # Windows ctime is a creation time.
     raw = listed(root)
     key = hashlib.sha256(os.fsencode(root) + b"\0" + raw)
-    directories = {root}
+    base = os.fsencode(root)
+    directories = {base}
     for name in raw.split(b"\0"):
         if not name:
             continue
-        path = root / os.fsdecode(name)
-        directories.add(path.parent)
+        path = os.path.join(base, name)
+        directories.add(os.path.dirname(path))
         try:
-            info = path.lstat()
+            info = os.lstat(path)
         except FileNotFoundError:
             key.update(b"missing")
             continue
@@ -117,27 +122,28 @@ def stamp(root):
     # Ignore files can themselves be untracked or ignored.
     seen = set()
     for directory in directories:
-        while directory not in seen and directory.is_relative_to(root):
+        while directory not in seen:
             seen.add(directory)
-            if directory == root:
+            if directory == base:
                 break
-            directory = directory.parent
+            directory = os.path.dirname(directory)
     for directory in sorted(seen):
-        if directory.is_symlink():
+        if os.path.islink(directory):
             return None
-        for name in (".gitignore", ".graphifyignore", ".graphifyrc"):
+        for name in (b".gitignore", b".graphifyignore", b".graphifyrc"):
+            path = os.path.join(directory, name)
             try:
-                info = (directory / name).lstat()
+                info = os.lstat(path)
             except FileNotFoundError:
                 continue
             if not stat.S_ISREG(info.st_mode):
                 return None
-            key.update(os.fsencode(directory / name))
+            key.update(path)
             key.update(repr((info.st_ino, info.st_ctime_ns, info.st_mtime_ns)).encode())
     return key.hexdigest()
 
 
-def inventory(root, hashes=None):
+def inventory(root, hashes=None, blobs=None):
     # Hash actual bytes for new or changed checkouts, including staged and new files.
     raw = listed(root)
     from graphify.detect import CODE_EXTENSIONS, _is_sensitive, ignored_predicate
@@ -165,6 +171,12 @@ def inventory(root, hashes=None):
                 raise ValueError("checkout changed")
             content = source.read(MAX_BYTES + 1)
         fingerprint = hashlib.sha256(content).digest()
+        if blobs is not None:
+            # Git's object format covers the type and exact byte length.
+            algorithm, expected = blobs
+            blob = hashlib.new(algorithm, b"blob %d\0" % len(content))
+            blob.update(content)
+            expected[name] = blob.hexdigest().encode()
         digest.update(name + b"\0" + fingerprint)
         if hashes is not None:
             hashes[path.relative_to(root).as_posix()] = fingerprint.hex()
@@ -212,12 +224,47 @@ def health(db, job, state, digest=None):
                    (job["repo"], job["tree"] or "base", state, int(time.time()), digest))
 
 
+def checkout(job):
+    path = Path(job["path"])
+    root = path.resolve()
+    if job.get("tree") and path.is_symlink():
+        # Some VK checkouts are aliases to separate Git worktrees. Only the
+        # registered repository's worktree list can authorize their targets.
+        if not job.get("registered"):
+            raise ValueError("missing repository registration")
+        registered = Path(job["registered"]).resolve()
+        entries = subprocess.check_output([
+            "git", "-c", "core.fsmonitor=false", "-C", str(registered),
+            "worktree", "list", "--porcelain", "-z"], timeout=5).split(b"\0")
+        if root == registered or b"worktree " + os.fsencode(root) not in entries:
+            raise ValueError("unregistered worktree")
+    return root
+
+
+def retain(db, repo):
+    # The history budget applies only to snapshots without a current owner.
+    # Otherwise a sweep of 13 distinct worktrees continually evicts itself.
+    db.execute("DELETE FROM health WHERE checked < unixepoch()-604800")
+    db.execute("""DELETE FROM graphs WHERE rowid IN (
+        SELECT g.rowid FROM graphs g WHERE g.repo=? AND NOT EXISTS (
+            SELECT 1 FROM health h WHERE h.repo=g.repo AND h.digest=g.digest)
+        ORDER BY g.created DESC,g.rowid DESC LIMIT -1 OFFSET 12)""", (repo,))
+    db.execute("""DELETE FROM sources WHERE repo=? AND digest NOT IN
+                  (SELECT digest FROM graphs WHERE repo=?)""", (repo, repo))
+    db.execute("""DELETE FROM fingerprints WHERE NOT EXISTS
+        (SELECT 1 FROM health h WHERE h.repo=fingerprints.repo AND h.tree=fingerprints.tree)""")
+    db.execute("DELETE FROM runs WHERE created < unixepoch()-2592000")
+    db.execute("""DELETE FROM delivery WHERE NOT EXISTS (SELECT 1 FROM runs r
+        WHERE r.repo=delivery.repo AND r.execution=delivery.execution)""")
+
+
 def refresh(db, job):
     repo = job["repo"]
     if not re.fullmatch(r"[a-zA-Z0-9-]+", repo):
         raise ValueError("invalid repository identity")
-    root = Path(job["path"]).resolve()
-    if job["tree"] and Path(job["path"]).is_symlink():
+    try:
+        root = checkout(job)
+    except (OSError, ValueError, subprocess.SubprocessError):
         health(db, job, "unavailable")
         return
     with writer():
@@ -257,7 +304,7 @@ def refresh(db, job):
                 with db:
                     db.execute("INSERT OR REPLACE INTO graphs VALUES(?,?,?,?,?,?,?,?)",
                                (repo, digest, int(time.time()), len(files), *result))
-            if before and stamp(root) != before:
+            if (before and stamp(root) != before) or checkout(job) != root:
                 health(db, job, "changed")
                 return
             with db:
@@ -268,18 +315,9 @@ def refresh(db, job):
                            (repo, job["tree"] or "base", before, digest))
                 db.execute("UPDATE graphs SET created=? WHERE repo=? AND digest=?",
                            (int(time.time()), repo, digest))
-                db.execute("""DELETE FROM graphs WHERE rowid IN
-                    (SELECT rowid FROM graphs WHERE repo=? ORDER BY created DESC,rowid DESC
-                     LIMIT -1 OFFSET 12)""", (repo,))
-                db.execute("DELETE FROM health WHERE checked < unixepoch()-604800")
-                db.execute("DELETE FROM runs WHERE created < unixepoch()-2592000")
-                db.execute("""DELETE FROM delivery WHERE NOT EXISTS (SELECT 1 FROM runs r
-                    WHERE r.repo=delivery.repo AND r.execution=delivery.execution)""")
-                db.execute("""DELETE FROM sources WHERE repo=? AND digest NOT IN
-                              (SELECT digest FROM graphs WHERE repo=?)""", (repo, repo))
-                db.execute("""DELETE FROM fingerprints WHERE NOT EXISTS
-                    (SELECT 1 FROM health h WHERE h.repo=fingerprints.repo AND h.tree=fingerprints.tree)""")
-            health(db, job, "ready", digest)
+                db.execute("INSERT OR REPLACE INTO health VALUES(?,?,?,?,?)",
+                           (repo, job["tree"] or "base", "ready", int(time.time()), digest))
+                retain(db, repo)
         except OverflowError:
             health(db, job, "over_budget")
         except Exception:
@@ -291,21 +329,18 @@ def terms(value):
     return set(re.findall(r"[a-z0-9]{3,}", re.sub(r"([a-z])([A-Z])", r"\1 \2", value).lower()))
 
 
-def rank(data, request, unchanged=None):
-    nodes, edges = json.loads(zlib.decompress(data))
+def rank(data, request, unchanged=None, overview=False):
+    nodes, all_edges = json.loads(zlib.decompress(data))
     words = terms(request)
     # Drop prose and unrenderable rows before they displace useful symbols.
     nodes = {k: v for k, v in nodes.items() if all(map(SAFE_FIELD, v))}
-    relations = {rel for _, rel, _ in edges}
-    allowed = {rel for rel in relations if rel != "rationale_for" and SAFE_FIELD(rel)}
-    edges = (e for e in edges if e[0] in nodes and e[2] in nodes and e[1] in allowed)
     if unchanged is not None:
         # Relationships can change when other files change. Reuse only declarations
         # within a single byte-identical file, never old imports or call edges.
-        declared = {b for a, rel, b in edges if rel in ("contains", "method")
+        declared = {b for a, rel, b in all_edges if rel in ("contains", "method")
+                    and a in nodes and b in nodes
                     and nodes[a][0] == nodes[b][0] and nodes[b][0] in unchanged}
         nodes = {k: v for k, v in nodes.items() if k in declared}
-        edges = []
     file_scores = {path: len(words & terms(path)) for path in {v[0] for v in nodes.values()}}
     identifiers = set(re.findall(r"[a-z0-9_]{3,}", request.lower()))
     labels = {label: 12 * (label.strip(".()").lower() in identifiers)
@@ -316,12 +351,29 @@ def rank(data, request, unchanged=None):
         a, rel, b = edge
         return scores[a] + scores[b], rel != "contains", nodes[a][0] != nodes[b][0]
     rows = []
-    for a, rel, b in heapq.nlargest(6, edges, key=priority):
-        if not scores[a] + scores[b]:
-            break
-        rows.append([*nodes[a], rel, *nodes[b]])
+    if unchanged is None:
+        relevant = (e for e in all_edges if e[0] in nodes and e[2] in nodes
+                    and (scores[e[0]] or scores[e[2]])
+                    and e[1] != "rationale_for" and SAFE_FIELD(e[1]))
+        for a, rel, b in heapq.nlargest(6, relevant, key=priority):
+            rows.append([*nodes[a], rel, *nodes[b]])
     if not rows:
         rows = [nodes[k] for k in sorted(scores, key=scores.get, reverse=True)[:5] if scores[k]]
+    if not rows and overview and unchanged is None:
+        # Generic follow-ups can have no symbol names. Show a small view of
+        # actual shared dependencies, never invent matches for a CLI search.
+        from collections import Counter
+        candidates = {}
+        fan_in = Counter()
+        for a, rel, b in all_edges:
+            if (a in nodes and b in nodes and nodes[a][0] != nodes[b][0]
+                    and rel in ("calls", "imports", "imports_from", "references")):
+                pair = (nodes[a][0], nodes[b][0])
+                if pair not in candidates:
+                    candidates[pair] = [*nodes[a], rel, *nodes[b]]
+                    fan_in[nodes[b][0]] += 1
+        for path, _ in fan_in.most_common(2):
+            rows.append(next(v for (_, target), v in candidates.items() if target == path))
     return rows
 
 
@@ -341,53 +393,59 @@ def declarations(db, repo, hashes, request):
     return rank(row[0], request, best) if row else []
 
 
-def verified_commit(root, paths, digest):
-    """Portable hints must derive solely from code in the approved Git snapshot."""
-    if len(paths) > 128:
-        return None
-    def git(*args):
-        return subprocess.check_output(["git", "-C", str(root), *args], timeout=5)
-    commit = git("rev-parse", "--verify", "HEAD").decode().strip()
-    verified = hashlib.sha256()
-    for path in paths:
-        name = path.relative_to(root).as_posix()
-        blob = git("cat-file", "blob", commit + ":" + name)
-        verified.update(os.fsencode(name) + b"\0" + hashlib.sha256(blob).digest())
-    return commit if verified.hexdigest() == digest else None
+def git_read(root, *args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(root), *args], timeout=5)
+
+
+def verified_commit(root, commit, expected):
+    """Verify all eligible bytes with one tree read, regardless of repository size."""
+    missing = dict(expected)
+    for item in git_read(root, "ls-tree", "-rz", commit).split(b"\0"):
+        if item:
+            info, name = item.split(b"\t", 1)
+            mode, kind, oid = info.split()
+            if mode in (b"100644", b"100755") and kind == b"blob" and missing.get(name) == oid:
+                del missing[name]
+    return commit if expected and not missing else None
 
 
 def query(db, job, request, portable=None, metadata=None):
-    root = Path(job["path"]).resolve()
+    root = checkout(job)
     before = stamp(root)
     hit = db.execute("SELECT digest FROM fingerprints JOIN graphs USING(repo,digest) WHERE repo=? AND stamp=?",
                      (job["repo"], before)).fetchone()
     hashes = {}
-    if hit and (portable is None or listed(root).count(b"\0") > 128):
-        portable = None
+    blobs = None
+    if portable is not None:
+        portable["commit"] = None
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            commit = git_read(root, "rev-parse", "--verify", "HEAD").decode().strip()
+            blobs = ("sha256" if len(commit) == 64 else "sha1", {})
+    if hit and blobs is None:
         digest = hit[0]
     else:
         install()
-        digest, paths = inventory(root, hashes)
+        digest, _ = inventory(root, hashes, blobs)
     if metadata is not None:
         metadata["digest"] = digest
     row = db.execute("SELECT data FROM graphs WHERE repo=? AND digest=?",
                      (job["repo"], digest)).fetchone()
     if row:
-        rows = rank(row[0], request)
+        rows = rank(row[0], request, overview=metadata is not None or not request.strip())
     else:
         rows = declarations(db, job["repo"], hashes, request)
     if metadata is not None:
         metadata["state"] = ("ready" if rows else "no_match") if row else (
             "declarations" if rows else "cold")
     changed = stamp(root) != before if before else inventory(root)[0] != digest
-    if changed:
+    if changed or checkout(job) != root:
         if metadata is not None:
             metadata.pop("digest", None)
             metadata["state"] = "changed"
         return []
-    if portable is not None and row:
+    if portable is not None and row and blobs is not None:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            portable["commit"] = verified_commit(root, paths, digest)
+            portable["commit"] = verified_commit(root, commit, blobs[1])
     return rows
 
 
@@ -427,14 +485,15 @@ def status(db, repo):
 def receipt(repo, execution, answered):
     # Tiny, empty markers in the shared sandbox scratch area. Never use a path
     # from the repository, prompt or agent environment. No transcript data.
-    if not sys.platform.startswith("linux") or not execution:
+    if not execution:
         return None
     try:
         if str(uuid.UUID(repo)) != repo or str(uuid.UUID(execution)) != execution:
             return None
     except ValueError:
         return None
-    return Path("/tmp") / f"vk-graphify-{execution}-{repo}-{int(answered)}"
+    scratch = Path("/tmp") if sys.platform.startswith("linux") else HOME
+    return scratch / f"vk-graphify-{execution}-{repo}-{int(answered)}"
 
 
 def note_query(repo, answered):
@@ -455,7 +514,8 @@ def consume(repo, execution, answered):
     if path:
         with contextlib.suppress(OSError):
             info = path.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_size:
+            owned = os.name == "nt" or info.st_uid == os.getuid()
+            if stat.S_ISREG(info.st_mode) and owned and not info.st_size:
                 path.unlink()
                 return True
     return False
@@ -512,7 +572,7 @@ def main():
         for job in req["jobs"]:
             info = {}
             try:
-                rows.append(query(db, job, req["prompt"], portable, info) if not Path(job["path"]).is_symlink() else [])
+                rows.append(query(db, job, req["prompt"], portable, info))
             except (OSError, ValueError, subprocess.SubprocessError, OverflowError):
                 rows.append([])
             result["states"].append(info.get("state", "unavailable"))

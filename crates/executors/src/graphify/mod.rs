@@ -27,6 +27,9 @@ use crate::{
 pub const ENABLED: bool = !cfg!(feature = "qa-mode");
 const SCRIPT: &[u8] = include_bytes!("worker.py");
 const LOCK: &[u8] = include_bytes!("requirements.txt");
+// Under host contention a niced parser can spend most of its time descheduled.
+// Linux separately enforces 360 CPU seconds and a 2 GiB address-space limit.
+const REFRESH_SECONDS: u64 = if cfg!(target_os = "linux") { 1800 } else { 720 };
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 static SERVICE: OnceLock<Service> = OnceLock::new();
 static READERS: Semaphore = Semaphore::const_new(3);
@@ -208,7 +211,7 @@ pub async fn serve(shutdown: CancellationToken) {
             request["op"] = json!("refresh");
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                result = invoke(request, 720) => if result.is_none() {
+                result = invoke(request, REFRESH_SECONDS) => if result.is_none() {
                     tracing::warn!(repo=%job.repo, "Graphify refresh unavailable");
                     let _ = invoke(json!({"op":"failed","repo":job.repo,"tree":job.tree}), 3).await;
                     tokio::time::sleep(Duration::from_secs(5)).await;

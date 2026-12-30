@@ -66,7 +66,10 @@ new installs and extractions stay paused.
 
 Each source file is limited to 2 MiB. A scan over 30,000 eligible files or 160 MiB
 of eligible code is deferred. The worker checks for 3 GiB free disk, runs a
-single parser, and limits Linux address space and CPU time. Each current
+single parser, and limits Linux address space and CPU time. Linux allows 30
+minutes of wall time for a low-priority scan subject to 360 seconds of CPU
+and a 2 GiB address-space limit. Agent launches never wait on this deadline.
+Each current
 checkout retains its graph. The history limit of twelve per repository applies
 only to unreferenced snapshots. The graph database and parse cache are disposable
 derived data. Do not put them in the attachment, database or source directories.

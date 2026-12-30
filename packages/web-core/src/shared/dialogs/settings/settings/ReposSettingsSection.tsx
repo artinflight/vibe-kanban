@@ -53,6 +53,12 @@ function GraphifyCard({ repoId }: { repoId: string }) {
     retry: false,
     refetchInterval: 30000,
   });
+  const trees = data?.trees ?? [];
+  const usable = trees.filter(
+    (tree) => tree.state === 'ready' && (tree.nodes ?? 0) > 0
+  ).length;
+  const missing = trees.filter((tree) => tree.state === 'missing').length;
+  const evicted = trees.filter((tree) => tree.state === 'evicted').length;
   return (
     <SettingsCard
       title="Graphify"
@@ -67,6 +73,12 @@ function GraphifyCard({ repoId }: { repoId: string }) {
       ) : (
         <div className="space-y-base text-sm">
           {!data.trees.length && <p>Waiting for the first scan.</p>}
+          {trees.length > 0 && (
+            <p>
+              {usable} of {trees.length} checkouts have a populated graph at
+              last scan · {missing} missing · {evicted} evicted
+            </p>
+          )}
           <div className="max-h-48 overflow-auto space-y-half">
             {data.trees.map((row) => (
               <div key={row.tree} className="bg-secondary rounded-sm p-base">
@@ -131,6 +143,9 @@ function GraphifyCard({ repoId }: { repoId: string }) {
                   {difference < 0 ? 'more' : 'fewer'} input tokens
                 </p>
               ))}
+              {!data.comparisons.length && (
+                <p>No matched runs yet to evaluate token savings.</p>
+              )}
               <p className="text-low">
                 Comparisons match initial requests, source snapshots and models.
                 Compare similar tasks on the same model. Codex reports input

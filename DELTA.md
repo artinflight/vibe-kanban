@@ -3858,3 +3858,10 @@ Verified a real agent lookup that the deployed counter missed. Added per-turn
 delivery and Linux query receipts, low-space cache reuse, a bounded preflight
 retry and declaration hints from unchanged sources. See the
 [live audit](VK_GRAPHIFY.md#december-29-live-audit) for coverage and limits.
+
+## December 30 — Graphify coverage and release checks
+
+Preserve current checkout graphs across maintenance sweeps, recognize registered
+worktree aliases, verify portable hints at repository scale and share context
+across repositories. Added read-only coverage and execution reconciliation.
+See the [release handoff](VK_GRAPHIFY.md#december-30-release-handoff).

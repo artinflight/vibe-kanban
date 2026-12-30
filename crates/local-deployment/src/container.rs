@@ -2995,9 +2995,26 @@ impl ContainerService for LocalContainerService {
                         workspace.id,
                         &current_dir,
                         &r.name,
+                        r.path.clone(),
                     )
                 })
                 .collect(),
+            {
+                let pool = self.db.pool.clone();
+                let workspace_id = workspace.id;
+                let session = execution_process.session_id;
+                async move {
+                    matches!(
+                        executors::executors::codex::laptop::Pilot::for_session(
+                            &pool,
+                            workspace_id,
+                            session
+                        )
+                        .await,
+                        Ok(Some(_))
+                    )
+                }
+            },
         );
         let observed_interactive = paid_owner
             && self.observed_interactive_start(

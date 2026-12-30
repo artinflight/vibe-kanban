@@ -5,10 +5,13 @@ pub mod command;
 pub mod env;
 pub mod executor_discovery;
 pub mod executors;
+pub mod graphify;
 pub mod logs;
 pub mod mcp_config;
 pub mod model_selector;
+pub mod original_worker;
 pub mod profile;
+pub mod provider_failover;
 pub mod routing;
 pub mod routing_assessment;
 mod routing_availability;
@@ -22,3 +25,5 @@ pub mod stdout_dup;
 pub mod systemd_run;
 
 pub mod routing_telemetry;
+
+pub mod workspace_admission;

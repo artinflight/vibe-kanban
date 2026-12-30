@@ -34,7 +34,8 @@ function isQueuedSendError(error: unknown): error is ApiError<QueueStatus> {
   return (
     error instanceof ApiError &&
     !!error.error_data &&
-    error.error_data.status === 'queued'
+    (error.error_data.status === 'queued' ||
+      error.error_data.status === 'restoring')
   );
 }
 
@@ -97,13 +98,17 @@ export function useSessionSend({
         if (!sessionId) return false;
         setIsSendingFollowUp(true);
         try {
-          await sessionsApi.followUp(sessionId, {
-            prompt: trimmed,
-            executor_config: executorConfig,
-            retry_process_id: null,
-            force_when_dirty: null,
-            perform_git_reset: null,
-          });
+          await sessionsApi.followUp(
+            sessionId,
+            {
+              prompt: trimmed,
+              executor_config: executorConfig,
+              retry_process_id: null,
+              force_when_dirty: null,
+              perform_git_reset: null,
+            },
+            workspaceId
+          );
           void queryClient.invalidateQueries({
             queryKey: workspaceSummaryKeys.all,
           });

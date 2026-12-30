@@ -18,6 +18,7 @@ export interface ModelReasoningOption {
 export interface ModelListModel {
   id: string;
   name: string;
+  description?: string;
   provider_id?: string | null;
   reasoning_options: ModelReasoningOption[];
 }
@@ -244,6 +245,11 @@ export function ModelList({
                   >
                     {model.name}
                   </span>
+                  {model.description && (
+                    <span className="block text-xs text-low whitespace-normal">
+                      {model.description}
+                    </span>
+                  )}
                 </button>
                 <div className="flex items-center justify-end gap-half pr-base">
                   {showReasoningSelector && (

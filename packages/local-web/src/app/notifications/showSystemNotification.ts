@@ -17,6 +17,7 @@ export async function showSystemNotification(
       title: notification.title,
       body: notification.body,
       tag: notification.id,
+      url: notification.deeplinkPath,
     });
     return;
   }

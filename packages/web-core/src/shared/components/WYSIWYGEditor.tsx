@@ -8,6 +8,7 @@ import {
   useRef,
   useEffect,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
@@ -49,6 +50,7 @@ import { SlashCommandTypeaheadPlugin } from '@vibe/ui/components/SlashCommandTyp
 import { KeyboardCommandsPlugin } from '@vibe/ui/components/KeyboardCommandsPlugin';
 import { ImageKeyboardPlugin } from '@vibe/ui/components/ImageKeyboardPlugin';
 import { ComponentInfoKeyboardPlugin } from '@vibe/ui/components/ComponentInfoKeyboardPlugin';
+import { ReadOnlyWebLinkPlugin } from '@vibe/ui/components/ReadOnlyWebLinkPlugin';
 import { ReadOnlyLinkPlugin } from '@vibe/ui/components/ReadOnlyLinkPlugin';
 import { ClickableCodePlugin } from '@vibe/ui/components/ClickableCodePlugin';
 import { ToolbarPlugin } from '@vibe/ui/components/ToolbarPlugin';
@@ -103,6 +105,7 @@ type WysiwygProps = {
   value: SerializedEditorState;
   onChange?: (state: SerializedEditorState) => void;
   onEditorStateChange?: (s: EditorState) => void;
+  contentEditableRef?: Ref<HTMLDivElement>;
   disabled?: boolean;
   onPasteFiles?: (files: File[]) => void;
   className?: string;
@@ -299,6 +302,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
       value,
       onChange,
       onEditorStateChange,
+      contentEditableRef,
       disabled = false,
       onPasteFiles,
       className,
@@ -565,6 +569,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                 <LexicalComposer initialConfig={initialConfig}>
                   <EditorRefPlugin editorRef={editorInstanceRef} />
                   {compactSummaryMetadata && <CompactSummaryMetadataPlugin />}
+                  {disabled && <ReadOnlyWebLinkPlugin />}
                   <MarkdownSyncPlugin
                     value={value}
                     onChange={onChange}
@@ -578,6 +583,7 @@ const WYSIWYGEditor = forwardRef<WYSIWYGEditorRef, WysiwygProps>(
                     <RichTextPlugin
                       contentEditable={
                         <ContentEditable
+                          ref={contentEditableRef}
                           className={cn('outline-none', className)}
                           aria-label={
                             disabled ? 'Markdown content' : 'Markdown editor'

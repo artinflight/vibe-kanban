@@ -181,6 +181,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   feedbackMode?: FeedbackModeProps;
   editMode?: EditModeProps;
   approvalMode?: ApprovalModeProps;
+  consentCards?: ReactNode;
   askQuestionMode?: AskQuestionModeProps;
   reviewComments?: ReviewCommentsProps;
   subagentActivity?: SubagentActivityProps;
@@ -201,6 +202,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   inProgressTodo?: TodoProgressItem | null;
   localAttachments?: LocalAttachmentMetadata[];
   footerLeftExtra?: ReactNode;
+  statusNotice?: ReactNode;
   onPrCommentClick?: () => void;
   onViewCode?: () => void;
   onOpenWorkspace?: () => void;
@@ -212,6 +214,7 @@ interface SessionChatBoxProps<TExecutor extends string = string> {
   supportsContextUsage?: boolean;
   dropzone?: DropzoneProps;
   queuedCount?: number;
+  queueDetail?: string;
 }
 
 function defaultExecutorLabel(executor: string) {
@@ -249,6 +252,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   feedbackMode,
   editMode,
   approvalMode,
+  consentCards,
   askQuestionMode,
   reviewComments,
   subagentActivity,
@@ -266,6 +270,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   inProgressTodo,
   localAttachments,
   footerLeftExtra,
+  statusNotice,
   onPrCommentClick,
   onViewCode,
   onOpenWorkspace,
@@ -277,6 +282,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   supportsContextUsage,
   dropzone,
   queuedCount = 0,
+  queueDetail,
 }: SessionChatBoxProps<TExecutor>) {
   const { t } = useTranslation('tasks');
   const askQuestionBannerRef = useRef<AskUserQuestionBannerHandle>(null);
@@ -301,6 +307,7 @@ export function SessionChatBox<TExecutor extends string = string>({
   // Derived state from status
   const isDisabled = Boolean(
     status === 'sending' ||
+      status === 'queue-loading' ||
       status === 'stopping' ||
       feedbackMode?.isSubmitting ||
       editMode?.isSubmitting ||
@@ -531,7 +538,7 @@ export function SessionChatBox<TExecutor extends string = string>({
       case 'sending':
         return (
           <PrimaryButton
-            onClick={actions.onStop}
+            disabled
             actionIcon="spinner"
             value={t('conversation.actions.sending')}
           />
@@ -645,13 +652,14 @@ export function SessionChatBox<TExecutor extends string = string>({
         >
           <ClockIcon className="h-4 w-4 text-low" />
           <span className="text-sm text-low">
-            {queuedCount > 1
-              ? t('followUp.queuedMessages', {
-                  count: queuedCount,
-                  defaultValue:
-                    '{{count}} messages queued - will execute when current run finishes',
-                })
-              : t('followUp.queuedMessage')}
+            {queueDetail ??
+              (queuedCount > 1
+                ? t('followUp.queuedMessages', {
+                    count: queuedCount,
+                    defaultValue:
+                      '{{count}} messages queued - will execute when current run finishes',
+                  })
+                : t('followUp.queuedMessage'))}
           </span>
         </div>
       );
@@ -725,7 +733,13 @@ export function SessionChatBox<TExecutor extends string = string>({
         localAttachments,
       })}
       error={displayError}
-      banner={renderBanner()}
+      banner={
+        <>
+          {statusNotice}
+          {consentCards}
+          {renderBanner()}
+        </>
+      }
       visualVariant={getVisualVariant()}
       isRunning={showRunningAnimation}
       dropzone={dropzone}

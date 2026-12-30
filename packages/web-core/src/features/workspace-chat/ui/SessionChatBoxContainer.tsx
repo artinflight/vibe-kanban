@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { McpConsentCards } from './McpConsentCards';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
 import {
@@ -12,9 +13,10 @@ import { AgentIcon } from '@/shared/components/AgentIcon';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import { workspaceSessionKeys } from '@/shared/hooks/workspaceSessionKeys';
 import { useWorkspaceExecution } from '@/shared/hooks/useWorkspaceExecution';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { useWorkspaceRepo } from '@/shared/hooks/useWorkspaceRepo';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
-import WYSIWYGEditor from '@/shared/components/WYSIWYGEditor';
+import { SessionReplyEditor } from './SessionReplyEditor';
 import { useApprovalFeedbackOptional } from '../model/contexts/ApprovalFeedbackContext';
 import { useMessageEditContext } from '../model/contexts/MessageEditContext';
 import { useEntries, useTokenUsage } from '../model/contexts/EntriesContext';
@@ -26,6 +28,7 @@ import { getLatestConfigFromProcesses } from '@/shared/lib/executor';
 import { useExecutorConfig } from '@/shared/hooks/useExecutorConfig';
 import { useSessionMessageEditor } from '../model/hooks/useSessionMessageEditor';
 import { useSessionQueueInteraction } from '../model/hooks/useSessionQueueInteraction';
+import { usePromptSubmission } from '../model/hooks/usePromptSubmission';
 import { useSessionSend } from '../model/hooks/useSessionSend';
 import { useSessionAttachments } from '../model/hooks/useSessionAttachments';
 import { useMessageEditRetry } from '../model/hooks/useMessageEditRetry';
@@ -116,6 +119,7 @@ interface SharedProps {
   disableViewCode: boolean;
   /** Replace diff stats with an "Open Workspace" button in header */
   showOpenWorkspaceButton: boolean;
+  draftPreviewTarget?: HTMLDivElement | null;
 }
 
 /** Props for existing session mode */
@@ -161,6 +165,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     getActiveTurnPatchKey,
     disableViewCode = false,
     showOpenWorkspaceButton,
+    draftPreviewTarget,
   } = props;
 
   // Extract mode-specific values
@@ -260,7 +265,8 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     useWorkspaceExecution(workspaceId);
 
   // Approvals state
-  const { getPendingForProcess } = useApprovals();
+  const { getPendingForProcess, pendingApprovals, isConnected } =
+    useApprovals();
 
   // Get pending approval from running processes
   const pendingApproval = useMemo(() => {
@@ -324,6 +330,11 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     return isNewSessionMode ? workspaceId : sessionId;
   }, [pendingApproval?.approvalId, isNewSessionMode, workspaceId, sessionId]);
 
+  // Native spawn consumes the existing session's scratch. Deleting it
+  // again can fail or remove a newer edit. Queue and restore keep it
+  // until delivery. New-chat, approval and remote drafts are separate.
+  const clientOwnsDraft =
+    useAppRuntime() === 'remote' || isNewSessionMode || scratchId !== sessionId;
   const executorConfigPersistenceKey = useMemo(
     () => (isNewSessionMode ? workspaceId : sessionId),
     [isNewSessionMode, sessionId, workspaceId]
@@ -535,7 +546,9 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   // Queue interaction
   const {
+    revival,
     isQueued,
+    queueDetail,
     queuedMessage,
     queuedConfig,
     queuedCount,
@@ -558,60 +571,60 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     onSelectSession,
     executorConfig,
   });
-  const displayedSendError = uploadError ?? sendError;
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const displayedSendError = uploadError ?? sendError ?? followUpError;
 
-  const handleSend = useCallback(async () => {
-    if (
-      subagentActivity.shouldConfirmBeforeSend &&
-      !window.confirm(
-        'This session has sub-agents that may still be active. Sending another prompt can make the parent agent stop monitoring them. Send anyway?'
-      )
-    ) {
-      return;
-    }
+  const { submit, isSubmitting } = usePromptSubmission();
 
-    const { prompt, isSlashCommand } = buildAgentPrompt(localMessage, [
+  const handleSend = useCallback(
+    async () =>
+      submit(async () => {
+        if (
+          subagentActivity.shouldConfirmBeforeSend &&
+          !window.confirm(
+            'This session has sub-agents that may still be active. Sending another prompt can make the parent agent stop monitoring them. Send anyway?'
+          )
+        ) {
+          return;
+        }
+
+        const { prompt, isSlashCommand } = buildAgentPrompt(localMessage, [
+          reviewMarkdown,
+        ]);
+
+        onScrollToBottom('auto');
+
+        const success = await send(prompt);
+        if (success) {
+          clearUploadError();
+          cancelDebouncedSave();
+          setLocalMessage('');
+          clearUploadedAttachments();
+          if (clientOwnsDraft) await clearDraft();
+          if (!isSlashCommand) reviewContext?.clearComments();
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              onScrollToBottom('auto');
+            });
+          });
+        }
+      }),
+    [
+      submit,
+      onScrollToBottom,
+      send,
+      localMessage,
       reviewMarkdown,
-    ]);
-
-    onScrollToBottom('auto');
-
-    const success = await send(prompt);
-    if (success) {
-      clearUploadError();
-      cancelDebouncedSave();
-      setLocalMessage('');
-      clearUploadedAttachments();
-      await clearDraft();
-      if (isNewSessionMode) {
-        if (!isSlashCommand) {
-          reviewContext?.clearComments();
-        }
-      } else {
-        if (!isSlashCommand) {
-          reviewContext?.clearComments();
-        }
-      }
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          onScrollToBottom('auto');
-        });
-      });
-    }
-  }, [
-    onScrollToBottom,
-    send,
-    localMessage,
-    reviewMarkdown,
-    subagentActivity.shouldConfirmBeforeSend,
-    cancelDebouncedSave,
-    setLocalMessage,
-    clearUploadedAttachments,
-    clearUploadError,
-    isNewSessionMode,
-    clearDraft,
-    reviewContext,
-  ]);
+      subagentActivity.shouldConfirmBeforeSend,
+      cancelDebouncedSave,
+      setLocalMessage,
+      clearUploadedAttachments,
+      clearUploadError,
+      clientOwnsDraft,
+      clearDraft,
+      reviewContext,
+    ]
+  );
 
   // Track previous process count for queue refresh
   const prevProcessCountRef = useRef(processes.length);
@@ -640,31 +653,50 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   // Follow-up handler. The server steers active Codex turns when possible;
   // otherwise it falls back to queueing for the next run.
-  const handleSendFollowUp = useCallback(async () => {
-    // Allow correction/queue if there's a message OR review comments, and we have a config
-    if ((!localMessage.trim() && !reviewMarkdown) || !executorConfig) return;
+  const handleSendFollowUp = useCallback(
+    async () =>
+      submit(async () => {
+        // Allow correction/queue if there's a message OR review comments, and we have a config
+        if ((!localMessage.trim() && !reviewMarkdown) || !executorConfig)
+          return;
 
-    const { prompt } = buildAgentPrompt(localMessage, [reviewMarkdown]);
+        const { prompt } = buildAgentPrompt(localMessage, [reviewMarkdown]);
 
-    cancelDebouncedSave();
-    await saveToScratch(localMessage, executorConfig);
-    await sendFollowUp(prompt, executorConfig);
+        setFollowUpError(null);
+        cancelDebouncedSave();
+        await saveToScratch(localMessage, executorConfig);
+        let delivered = false;
+        try {
+          const status = await sendFollowUp(prompt, executorConfig);
+          delivered = status?.status === 'empty';
+        } catch (error) {
+          setFollowUpError(
+            `Failed to send: ${error instanceof Error ? error.message : 'Unknown error'}`
+          );
+          return;
+        }
 
-    // Clear local state after sending (same as handleSend)
-    setLocalMessage('');
-    clearUploadedAttachments();
-    reviewContext?.clearComments();
-  }, [
-    localMessage,
-    reviewMarkdown,
-    executorConfig,
-    sendFollowUp,
-    cancelDebouncedSave,
-    saveToScratch,
-    setLocalMessage,
-    clearUploadedAttachments,
-    reviewContext,
-  ]);
+        // Clear local state after sending (same as handleSend)
+        setLocalMessage('');
+        clearUploadedAttachments();
+        reviewContext?.clearComments();
+        // Queued drafts remain recoverable until the queued run starts.
+        if (delivered) await clearDraft();
+      }),
+    [
+      submit,
+      localMessage,
+      reviewMarkdown,
+      executorConfig,
+      sendFollowUp,
+      cancelDebouncedSave,
+      saveToScratch,
+      clearDraft,
+      setLocalMessage,
+      clearUploadedAttachments,
+      reviewContext,
+    ]
+  );
 
   // Editor change handler
   const handleEditorChange = useCallback(
@@ -676,6 +708,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         setLocalMessage(value);
       }
       if (sendError) clearError();
+      setFollowUpError(null);
       if (uploadError) clearUploadError();
     },
     [
@@ -755,6 +788,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     mode === 'placeholder' ||
     isQueued ||
     isSending ||
+    isSubmitting ||
     isStopping ||
     !!feedbackContext?.isSubmitting ||
     editRetryMutation.isPending ||
@@ -983,7 +1017,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
     isInEditMode,
     isStopping,
     isQueueLoading,
-    isSendingFollowUp: isSending,
+    isSendingFollowUp: isSending || isSubmitting,
     isQueued,
     isAttemptRunning: isAttemptRunningReconciled,
   });
@@ -1015,14 +1049,14 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
       onPasteFiles,
       localAttachments,
     }: SessionChatBoxEditorRenderProps<BaseCodingAgent>) => (
-      <WYSIWYGEditor
+      <SessionReplyEditor
         key={focusKey}
         placeholder={placeholder}
         value={value}
         onChange={onChange}
         onCmdEnter={onCmdEnter}
         disabled={disabled}
-        className="min-h-double max-h-[50vh] overflow-y-auto"
+        previewTarget={draftPreviewTarget}
         repoIds={repoIds}
         executor={executor}
         sessionId={sessionId}
@@ -1032,7 +1066,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         sendShortcut={config?.send_message_shortcut}
       />
     ),
-    [config?.send_message_shortcut, isRealMobile, sessionId]
+    [config?.send_message_shortcut, draftPreviewTarget, isRealMobile, sessionId]
   );
 
   const modelSelectorNode = effectiveExecutor ? (
@@ -1101,6 +1135,30 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
 
   return (
     <SessionChatBox<BaseCodingAgent>
+      statusNotice={
+        revival ? (
+          <div role="status" className="px-base py-half text-sm text-normal">
+            {revival.state === 'held' || revival.error
+              ? 'Your message is saved. Workspace recovery needs attention.'
+              : 'Restoring archived workspace. Your message is saved.'}
+            {['waiting_restore', 'ready'].includes(revival.state) && (
+              <button
+                type="button"
+                className="ml-2 underline"
+                onClick={() =>
+                  void cancelQueue().catch(() =>
+                    setFollowUpError(
+                      'The saved message could not be cancelled. Its execution may already be starting.'
+                    )
+                  )
+                }
+              >
+                Cancel saved messages
+              </button>
+            )}
+          </div>
+        ) : null
+      }
       status={status}
       onViewCode={disableViewCode ? undefined : handleViewCode}
       onOpenWorkspace={
@@ -1138,6 +1196,7 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
         onPasteFiles: uploadFiles,
       }}
       queuedCount={queuedCount}
+      queueDetail={queueDetail}
       session={{
         sessions,
         selectedSessionId: sessionId,
@@ -1190,6 +1249,19 @@ export function SessionChatBoxContainer(props: SessionChatBoxContainerProps) {
               isTimedOut: feedbackContext.isTimedOut,
             }
           : undefined
+      }
+      consentCards={
+        <McpConsentCards
+          approvals={pendingApprovals}
+          executionProcessIds={processes
+            .filter(
+              (p) =>
+                p.status === ExecutionProcessStatus.running &&
+                p.session_id === sessionId
+            )
+            .map((p) => p.id)}
+          isConnected={isConnected}
+        />
       }
       approvalMode={
         pendingApproval && !pendingApproval.questions

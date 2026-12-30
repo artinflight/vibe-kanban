@@ -1,0 +1,30 @@
+--- a/update.py
++++ b/update.py
+@@ -15,0 +16 @@
++import routing_release as routing
+@@ -24 +25 @@
+-HELPER = SSD / "vk-unified-release-20261227/candidate-frontend/service/composer_sample.py"
++HELPER = SSD / "vk-task-scheduling-6af5/autonomous-v4/static-service/composer_sample.py"
+@@ -75 +76 @@
+-    require(digest(HELPER) == "b9ec83be407842d3f87dc64fc3258018468edefd6e41ea6536faa9173e243f4b",
++    require(digest(HELPER) == "6bdd38e29a3bcbab9c0749c4180343097735253479e696f602e65131788e37c6",
+@@ -181,2 +182 @@
+-        if active() == target:
+-            point(target, old)
++        routing.restore(sys.modules[__name__], old, target)
+@@ -194,0 +195,4 @@
++        STAGE = "AutoSwitch staged verification"
++        if not idle():
++            return False
++        receipt = routing.prepare(sys.modules[__name__], old, target)
+@@ -208,2 +212 @@
+-            atomic(PENDING, json.dumps([old, target]))
+-            point(old, target)
++            routing.publish(sys.modules[__name__], old, target, receipt)
+@@ -211,0 +215,3 @@
++        STAGE = "AutoSwitch live verification"
++        routing.readback(sys.modules[__name__], target)
++        STAGE = "live observation"
+@@ -277 +283 @@
+-        notify(f"Codex and composer updated from {old} to {target}. Validation passed.")
++        notify(f"Codex, composer and AutoSwitch updated from {old} to {target}. Validation passed.")

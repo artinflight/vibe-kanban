@@ -10,6 +10,8 @@ import { useTauriNotificationNavigation } from '@web/app/hooks/useTauriNotificat
 import { useTauriUpdateReady } from '@web/app/hooks/useTauriUpdateReady';
 import { AppSystemNotifications } from '@web/app/notifications/AppSystemNotifications';
 import { AppWorkspaceCompletionNotifications } from '@web/app/notifications/AppWorkspaceCompletionNotifications';
+import { ScheduleProvider } from '@/features/scheduling/ScheduleProvider';
+import { showSystemNotification } from '@web/app/notifications/showSystemNotification';
 import { router } from '@web/app/router';
 
 function TauriListeners() {
@@ -36,7 +38,9 @@ function App() {
                   'projects',
                 ]}
               >
-                <RouterProvider router={router} />
+                <ScheduleProvider notify={showSystemNotification}>
+                  <RouterProvider router={router} />
+                </ScheduleProvider>
               </HotkeysProvider>
             </ClickedElementsProvider>
           </LocalAuthProvider>

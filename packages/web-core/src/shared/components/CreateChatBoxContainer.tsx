@@ -15,7 +15,14 @@ import {
   toPrettyCase,
   splitMessageToTitleDescription,
 } from '@/shared/lib/string';
-import type { BaseCodingAgent, Repo } from 'shared/types';
+import type {
+  BaseCodingAgent,
+  CreateAndStartWorkspaceRequest,
+  Repo,
+} from 'shared/types';
+import { useTaskScheduling } from '@/features/scheduling/ScheduleProvider';
+import { useHostId } from '@/shared/providers/HostIdProvider';
+import { Button } from '@vibe/ui/components/Button';
 import { CreateChatBox } from '@vibe/ui/components/CreateChatBox';
 import { SettingsDialog } from '@/shared/dialogs/settings/SettingsDialog';
 import { CreateModeRepoPickerBar } from './CreateModeRepoPickerBar';
@@ -66,6 +73,8 @@ export function CreateChatBoxContainer({
   } = useCreateMode();
 
   const { createWorkspace } = useCreateWorkspace();
+  const scheduler = useTaskScheduling();
+  const hostId = useHostId();
   const hasSelectedRepos = repos.length > 0;
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [hasInitializedStep, setHasInitializedStep] = useState(false);
@@ -236,29 +245,72 @@ export function CreateChatBoxContainer({
     [profiles, setDraftConfig, config?.executor_profile]
   );
 
+  const buildWorkspaceRequest =
+    useCallback((): CreateAndStartWorkspaceRequest | null => {
+      if (!canSubmit || !executorConfig) return null;
+      const effectiveLinkedIssue = forcedLinkedIssue ?? linkedIssue;
+      const { title } = splitMessageToTitleDescription(message);
+      return {
+        executor_config: executorConfig,
+        name: title,
+        prompt: message,
+        repos: repos.map((repo) => ({
+          repo_id: repo.id,
+          target_branch: targetBranches[repo.id]!,
+        })),
+        linked_issue: effectiveLinkedIssue
+          ? {
+              remote_project_id: effectiveLinkedIssue.remoteProjectId,
+              issue_id: effectiveLinkedIssue.issueId,
+            }
+          : null,
+        attachment_ids: getAttachmentIds(),
+      };
+    }, [
+      canSubmit,
+      executorConfig,
+      forcedLinkedIssue,
+      linkedIssue,
+      message,
+      repos,
+      targetBranches,
+      getAttachmentIds,
+    ]);
+
+  const handleSchedule = () => {
+    const data = buildWorkspaceRequest();
+    if (!data || !scheduler) return;
+    const config = {
+      ...data.executor_config,
+      model_id: data.executor_config.model_id ?? presetOptions?.model_id,
+      reasoning_id:
+        data.executor_config.reasoning_id ?? presetOptions?.reasoning_id,
+    };
+    const request: CreateAndStartWorkspaceRequest = {
+      ...data,
+      executor_config:
+        config.routing?.mode === 'auto' && config.model_id
+          ? { ...config, routing: { ...config.routing, mode: 'manual' } }
+          : config,
+    };
+    scheduler.open({
+      title: data.name || 'New workspace',
+      request,
+      issue: data.linked_issue
+        ? {
+            projectId: data.linked_issue.remote_project_id,
+            issueId: data.linked_issue.issue_id,
+          }
+        : undefined,
+    });
+  };
+
   // Handle submit
   const handleSubmit = useCallback(async () => {
     setHasAttemptedSubmit(true);
-    if (!canSubmit || !executorConfig) return;
-
+    const data = buildWorkspaceRequest();
+    if (!data) return;
     const effectiveLinkedIssue = forcedLinkedIssue ?? linkedIssue;
-    const { title } = splitMessageToTitleDescription(message);
-    const data = {
-      executor_config: executorConfig,
-      name: title,
-      prompt: message,
-      repos: repos.map((r) => ({
-        repo_id: r.id,
-        target_branch: targetBranches[r.id]!,
-      })),
-      linked_issue: effectiveLinkedIssue
-        ? {
-            remote_project_id: effectiveLinkedIssue.remoteProjectId,
-            issue_id: effectiveLinkedIssue.issueId,
-          }
-        : null,
-      attachment_ids: getAttachmentIds(),
-    };
     const linkToIssue = effectiveLinkedIssue
       ? {
           remoteProjectId: effectiveLinkedIssue.remoteProjectId,
@@ -287,14 +339,9 @@ export function CreateChatBoxContainer({
     clearAttachments();
     await clearDraft();
   }, [
-    canSubmit,
-    executorConfig,
-    message,
-    repos,
-    targetBranches,
+    buildWorkspaceRequest,
     createWorkspace,
     onWorkspaceCreated,
-    getAttachmentIds,
     clearAttachments,
     clearDraft,
     linkedIssue,
@@ -434,6 +481,24 @@ export function CreateChatBoxContainer({
                   }
                 />
               </div>
+              {scheduler && !hostId && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      !canSubmit ||
+                      !executorConfig ||
+                      isUploading ||
+                      createWorkspace.isPending
+                    }
+                    onClick={handleSchedule}
+                  >
+                    Schedule workspace
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </div>

@@ -14,7 +14,6 @@ import {
   type ConversationListHandle,
 } from '@/features/workspace-chat/ui/ConversationListContainer';
 import { SessionChatBoxContainer } from '@/features/workspace-chat/ui/SessionChatBoxContainer';
-import { usePinConversationToBottomOnChatBoxResize } from '@/features/workspace-chat/ui/usePinConversationToBottomOnChatBoxResize';
 import { ContextBarContainer } from './ContextBarContainer';
 import { EntriesProvider } from '@/features/workspace-chat/model/contexts/EntriesContext';
 import { MessageEditProvider } from '@/features/workspace-chat/model/contexts/MessageEditContext';
@@ -22,6 +21,8 @@ import { RetryUiProvider } from '@/features/workspace-chat/model/contexts/RetryU
 import { ApprovalFeedbackProvider } from '@/features/workspace-chat/model/contexts/ApprovalFeedbackContext';
 import { forwardWheelToScroller } from '@/features/workspace-chat/ui/forwardWheelToScroller';
 import { useDiffStats } from '@/shared/stores/useWorkspaceDiffStore';
+import { WorkspaceReadControls } from '@/shared/components/WorkspaceReadControls';
+import { useIsMobile } from '@/shared/hooks/useIsMobile';
 
 /**
  * Isolated component that reads diffStats from WorkspaceContext.
@@ -40,6 +41,7 @@ function ChatBoxWithDiffStats({
   onScrollToBottom,
   onScrollToUserMessage,
   getActiveTurnPatchKey,
+  draftPreviewTarget,
 }: {
   session: Session | undefined;
   workspaceId: string | undefined;
@@ -51,6 +53,7 @@ function ChatBoxWithDiffStats({
   onScrollToBottom: (behavior?: 'auto' | 'smooth') => void;
   onScrollToUserMessage: (patchKey: string) => void;
   getActiveTurnPatchKey: () => string | null;
+  draftPreviewTarget: HTMLDivElement | null;
 }) {
   const diffStats = useDiffStats();
 
@@ -82,6 +85,7 @@ function ChatBoxWithDiffStats({
       onScrollToBottom={onScrollToBottom}
       onScrollToUserMessage={onScrollToUserMessage}
       getActiveTurnPatchKey={getActiveTurnPatchKey}
+      draftPreviewTarget={draftPreviewTarget}
     />
   );
 }
@@ -115,13 +119,16 @@ export const WorkspacesMainContainer = forwardRef<
     repos,
     onSelectSession,
     isLoading,
-    isSessionsLoading: _isSessionsLoading,
+    isSessionsLoading = false,
     isNewSessionMode,
     onStartNewSession,
   },
   ref
 ) {
-  const containerRef = useRef<HTMLElement>(null);
+  const isMobile = useIsMobile();
+  const [draftPreviewTarget, setDraftPreviewTarget] =
+    useState<HTMLDivElement | null>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
   const conversationListRef = useRef<ConversationListHandle>(null);
 
   const workspaceWithSession = useMemo(() => {
@@ -155,43 +162,42 @@ export const WorkspacesMainContainer = forwardRef<
 
   const { session } = workspaceWithSession ?? {};
 
-  usePinConversationToBottomOnChatBoxResize({
-    containerRef,
-    conversationListRef,
-    isAtBottom,
-    scopeKey: `${workspaceWithSession?.id ?? 'none'}:${session?.id ?? 'new'}`,
-  });
-
   const entriesProviderKey = workspaceWithSession
     ? `${workspaceWithSession.id}-${selectedSessionId ?? 'new'}`
     : 'empty';
   const streamScopeKey = entriesProviderKey;
 
   const conversationContent = workspaceWithSession ? (
-    <div
-      className="flex-1 min-h-0 overflow-hidden flex justify-center"
-      onWheel={(e) => forwardWheelToScroller(e, conversationListRef)}
-    >
-      <div className="w-chat max-w-full h-full">
-        <RetryUiProvider workspaceId={workspaceWithSession.id}>
-          <ConversationList
-            key={streamScopeKey}
-            ref={conversationListRef}
-            attempt={workspaceWithSession}
-            repos={repos}
-            onAtBottomChange={handleAtBottomChange}
-            sessionScopeId={selectedSessionId}
-          />
-        </RetryUiProvider>
+    <>
+      <WorkspaceReadControls
+        key={workspaceWithSession.id}
+        workspaceId={workspaceWithSession.id}
+      />
+      <div
+        className="flex-1 min-h-0 overflow-hidden flex justify-center"
+        onWheel={(e) => forwardWheelToScroller(e, conversationListRef)}
+      >
+        <div className="w-chat max-w-full h-full">
+          <RetryUiProvider workspaceId={workspaceWithSession.id}>
+            <ConversationList
+              key={streamScopeKey}
+              ref={conversationListRef}
+              attempt={workspaceWithSession}
+              repos={repos}
+              onAtBottomChange={handleAtBottomChange}
+              sessionScopeId={selectedSessionId}
+            />
+          </RetryUiProvider>
+        </div>
       </div>
-    </div>
+    </>
   ) : null;
 
   const chatBoxContent = (
     <ChatBoxWithDiffStats
-      session={session}
-      workspaceId={workspaceWithSession?.id}
-      isNewSessionMode={isNewSessionMode}
+      session={isSessionsLoading ? undefined : session}
+      workspaceId={isSessionsLoading ? undefined : workspaceWithSession?.id}
+      isNewSessionMode={!isSessionsLoading && isNewSessionMode}
       sessions={sessions}
       onSelectSession={onSelectSession}
       onStartNewSession={onStartNewSession}
@@ -199,11 +205,12 @@ export const WorkspacesMainContainer = forwardRef<
       onScrollToBottom={handleScrollToBottom}
       onScrollToUserMessage={handleScrollToUserMessage}
       getActiveTurnPatchKey={handleGetActiveTurnPatchKey}
+      draftPreviewTarget={draftPreviewTarget}
     />
   );
 
   const contextBarContent = workspaceWithSession ? (
-    <ContextBarContainer containerRef={containerRef} />
+    <ContextBarContainer containerRef={conversationRef} />
   ) : null;
 
   useImperativeHandle(
@@ -225,12 +232,12 @@ export const WorkspacesMainContainer = forwardRef<
               workspaceWithSession ? { id: workspaceWithSession.id } : undefined
             }
             isLoading={isLoading}
-            containerRef={containerRef}
+            conversationRef={conversationRef}
             conversationContent={conversationContent}
             chatBoxContent={chatBoxContent}
+            draftPreviewRef={isMobile ? undefined : setDraftPreviewTarget}
             contextBarContent={contextBarContent}
             isAtBottom={isAtBottom}
-            onAtBottomChange={handleAtBottomChange}
             onScrollToBottom={handleScrollToBottom}
           />
         </MessageEditProvider>

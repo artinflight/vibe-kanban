@@ -41,6 +41,125 @@ import {
 } from './SettingsComponents';
 import { useSettingsMachineClient } from './SettingsHostContext';
 
+function GraphifyCard({ repoId }: { repoId: string }) {
+  const client = useSettingsMachineClient();
+  const { data, isPending } = useQuery({
+    queryKey: [...(client?.queryScopeKey ?? []), 'graphify', repoId],
+    queryFn: () => {
+      if (!client) throw new Error('Machine client is required');
+      return client.getGraphifyStatus(repoId);
+    },
+    enabled: !!client,
+    retry: false,
+    refetchInterval: 30000,
+  });
+  const trees = data?.trees ?? [];
+  const usable = trees.filter(
+    (tree) => tree.state === 'ready' && (tree.nodes ?? 0) > 0
+  ).length;
+  const missing = trees.filter((tree) => tree.state === 'missing').length;
+  const evicted = trees.filter((tree) => tree.state === 'evicted').length;
+  return (
+    <SettingsCard
+      title="Graphify"
+      description="Code relationships on this machine. Indexing runs in the background."
+    >
+      {isPending ? (
+        <SpinnerIcon className="size-icon-sm animate-spin" />
+      ) : !data || data.unavailable ? (
+        <p className="text-low">
+          Graph unavailable. Agents can continue working.
+        </p>
+      ) : (
+        <div className="space-y-base text-sm">
+          {!data.trees.length && <p>Waiting for the first scan.</p>}
+          {trees.length > 0 && (
+            <p>
+              {usable} of {trees.length} checkouts have a populated graph at
+              last scan · {missing} missing · {evicted} evicted
+            </p>
+          )}
+          <div className="max-h-48 overflow-auto space-y-half">
+            {data.trees.map((row) => (
+              <div key={row.tree} className="bg-secondary rounded-sm p-base">
+                <div className="flex flex-wrap justify-between gap-half">
+                  <span title={row.tree}>
+                    {row.tree === 'base'
+                      ? 'Repository'
+                      : `Workspace ${row.tree.slice(0, 8)}`}{' '}
+                    · {row.state.replaceAll('_', ' ')}
+                  </span>
+                  <span className="text-low">
+                    {new Date(row.checked * 1000).toLocaleString()}
+                  </span>
+                </div>
+                {row.files != null && (
+                  <p>
+                    {row.indexed} of {row.files} source files · {row.nodes}{' '}
+                    nodes · {row.edges} edges
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          <p>Other recorded query hits since installation · {data.lookups}</p>
+          {!!data.delivery?.length && (
+            <>
+              <p className="text-high">Graph delivery over the last 30 days</p>
+              {data.delivery.map((row) => (
+                <p key={row.state}>
+                  {row.state.replaceAll('_', ' ')} · {row.runs} runs ·{' '}
+                  {row.queried} queried · {row.answered} received query results
+                </p>
+              ))}
+              <p className="text-low">
+                Ready means inline relationships or symbols were supplied.
+                Declarations come from unchanged files while indexing catches
+                up. Query counts cover runs that returned a local receipt.
+              </p>
+            </>
+          )}
+          {data.runs.length > 0 && (
+            <>
+              <p className="text-high">Execution usage over the last 30 days</p>
+              {data.runs.map((row) => (
+                <div key={`${row.model}-${row.injected}`}>
+                  <p>
+                    {row.model} ·{' '}
+                    {row.injected ? 'Inline graph' : 'No inline graph'} ·{' '}
+                    {row.runs} runs
+                  </p>
+                  <p className="text-low">
+                    {row.measured
+                      ? `${row.measured} measured · average ${row.avg_input?.toLocaleString()} input tokens, including ${row.avg_cached?.toLocaleString()} cached`
+                      : 'No token measurements'}
+                  </p>
+                </div>
+              ))}
+              {data.comparisons.map(({ model, tasks, difference }) => (
+                <p key={model} className="text-high">
+                  {model} · {tasks} matched tasks · inline graph runs averaged{' '}
+                  {Math.abs(difference).toLocaleString()}{' '}
+                  {difference < 0 ? 'more' : 'fewer'} input tokens
+                </p>
+              ))}
+              {!data.comparisons.length && (
+                <p>No matched runs yet to evaluate token savings.</p>
+              )}
+              <p className="text-low">
+                Comparisons match initial requests, source snapshots and models.
+                Compare similar tasks on the same model. Codex reports input
+                tokens. Comparisons exclude known successful direct queries.
+                Differences alone do not establish savings.
+              </p>
+            </>
+          )}
+        </div>
+      )}
+    </SettingsCard>
+  );
+}
+
 interface RepoScriptsFormState {
   display_name: string;
   default_working_dir: string;
@@ -476,6 +595,7 @@ export function ReposSettingsSection({
 
       {selectedRepo && draft && (
         <>
+          <GraphifyCard repoId={selectedRepo.id} />
           {/* General settings */}
           <SettingsCard
             title={t('settings.repos.general.title')}

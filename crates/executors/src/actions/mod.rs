@@ -103,6 +103,28 @@ impl Executable for ExecutorAction {
         if let Some(decision) = &self.routing_decision {
             env.insert("VK_ROUTING_DECISION", serde_json::to_string(decision)?);
         }
+        // Keep persisted actions and slash command payloads byte-for-byte intact.
+        // Codex has a separate native instruction field, including on resume.
+        if self.base_executor() != Some(BaseCodingAgent::Codex)
+            && let Some(run) = &env.graphify
+        {
+            let mut action = self.typ.clone();
+            let prompt = match &mut action {
+                ExecutorActionType::CodingAgentInitialRequest(r) => &mut r.prompt,
+                ExecutorActionType::CodingAgentFollowUpRequest(r) => &mut r.prompt,
+                ExecutorActionType::ReviewRequest(r) => &mut r.prompt,
+                ExecutorActionType::ScriptRequest(_) => {
+                    return self.typ.spawn(current_dir, approvals, &env).await;
+                }
+            };
+            if !prompt.trim_start().starts_with('/')
+                && let Some(context) = run.guidance()
+            {
+                prompt.push_str("\n\n");
+                prompt.push_str(&context);
+                return action.spawn(current_dir, approvals, &env).await;
+            }
+        }
         self.typ.spawn(current_dir, approvals, &env).await
     }
 }

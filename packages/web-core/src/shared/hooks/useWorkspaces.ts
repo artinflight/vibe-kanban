@@ -7,6 +7,16 @@ import {
 import { useJsonPatchWsStream } from '@/shared/hooks/useJsonPatchWsStream';
 import { workspaceSummaryKeys } from '@/shared/hooks/workspaceSummaryKeys';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
+import {
+  useDotNotifications,
+  useDotWorkspaceNotifications,
+  useDotManagedWorkspaces,
+} from '@/shared/hooks/useDotNotifications';
+import {
+  workspaceDotNotification,
+  workspaceDotManaged,
+  type DotNotification,
+} from '@/shared/lib/dotWorkspaceActivity';
 import { useHostId } from '@/shared/providers/HostIdProvider';
 import type {
   WorkspaceWithStatus,
@@ -14,6 +24,19 @@ import type {
   WorkspaceSummaryResponse,
   ApiResponse,
 } from 'shared/types';
+
+import {
+  readWorkspaceQueue,
+  isWorkspaceQueued,
+  showInQueued,
+  visibleSummary,
+} from './workspaceQueue';
+
+type SidebarSummary = WorkspaceSummary & {
+  isQueued?: boolean;
+  wakeQuiet?: boolean;
+  wakeIntervention?: boolean;
+};
 
 // UI-specific workspace type for sidebar display
 export interface SidebarWorkspace {
@@ -27,11 +50,17 @@ export interface SidebarWorkspace {
   linesAdded?: number;
   linesRemoved?: number;
   isRunning?: boolean;
+  isQueued?: boolean;
+  wakeQuiet?: boolean;
+  wakeIntervention?: boolean;
   isPinned?: boolean;
   isArchived?: boolean;
   hasPendingApproval?: boolean;
   hasRunningDevServer?: boolean;
   hasUnseenActivity?: boolean;
+  dotUnreadCount?: number;
+  dotManaged?: boolean;
+  dotNeedsAttentionCount?: number;
   activeSubagentCount?: number;
   unresolvedSubagentCount?: number;
   latestSessionId?: string;
@@ -61,7 +90,9 @@ type WorkspacesState = {
 // Transform WorkspaceWithStatus to SidebarWorkspace, optionally merging summary data
 function toSidebarWorkspace(
   ws: WorkspaceWithStatus,
-  summary?: WorkspaceSummary
+  summary?: SidebarSummary,
+  dot?: DotNotification,
+  dotManaged = false
 ): SidebarWorkspace {
   const latestProcessStatus = summary?.latest_process_status ?? undefined;
   const isRunning =
@@ -70,6 +101,9 @@ function toSidebarWorkspace(
       : ws.is_running;
 
   return {
+    isQueued: showInQueued(summary, ws.is_running, dot),
+    wakeQuiet: summary?.wakeQuiet,
+    wakeIntervention: summary?.wakeIntervention,
     id: ws.id,
     name: ws.name ?? ws.branch, // Use name if available, fallback to branch
     branch: ws.branch,
@@ -88,6 +122,9 @@ function toSidebarWorkspace(
     hasPendingApproval: summary?.has_pending_approval,
     hasRunningDevServer: summary?.has_running_dev_server,
     hasUnseenActivity: summary?.has_unseen_turns,
+    dotUnreadCount: dot?.unread_count ?? 0,
+    dotManaged,
+    dotNeedsAttentionCount: dot?.needs_attention_count ?? 0,
     activeSubagentCount: summary?.active_subagent_count ?? 0,
     unresolvedSubagentCount: summary?.unresolved_subagent_count ?? 0,
     latestSessionId: summary?.latest_session_id ?? undefined,
@@ -112,17 +149,17 @@ const ACTIVE_WORKSPACE_SUMMARY_REFRESH_MS = 3000;
 async function fetchWorkspaceSummariesByArchived(
   archived: boolean,
   hostId: string | null
-): Promise<Map<string, WorkspaceSummary>> {
+): Promise<Map<string, SidebarSummary>> {
   try {
     const basePath = hostId ? `/api/host/${hostId}` : '/api';
-    const response = await makeLocalApiRequest(
-      `${basePath}/workspaces/summaries`,
-      {
+    const [queue, response] = await Promise.all([
+      hostId ? new Map() : readWorkspaceQueue(),
+      makeLocalApiRequest(`${basePath}/workspaces/summaries`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ archived }),
-      }
-    );
+      }),
+    ]);
 
     if (!response.ok) {
       console.warn('Failed to fetch workspace summaries:', response.status);
@@ -134,9 +171,12 @@ async function fetchWorkspaceSummariesByArchived(
       return new Map();
     }
 
-    const map = new Map<string, WorkspaceSummary>();
+    const map = new Map<string, SidebarSummary>();
     for (const summary of data.data.summaries) {
-      map.set(summary.workspace_id, summary);
+      map.set(summary.workspace_id, {
+        ...visibleSummary(summary, queue),
+        isQueued: !archived && isWorkspaceQueued(summary, queue),
+      });
     }
     return map;
   } catch (err) {
@@ -147,6 +187,21 @@ async function fetchWorkspaceSummariesByArchived(
 
 export function useWorkspaces(): UseWorkspacesResult {
   const hostId = useHostId();
+  const dotNotifications = useDotNotifications();
+  const dotWorkspaceNotifications = useDotWorkspaceNotifications();
+  const dotManagedWorkspaces = useDotManagedWorkspaces();
+  const managedByWorkspace = useMemo(
+    () => new Map(dotManagedWorkspaces.map((m) => [m.workspace_id, m])),
+    [dotManagedWorkspaces]
+  );
+  const dotByWorkspace = useMemo(
+    () => new Map(dotWorkspaceNotifications.map((n) => [n.workspace_id, n])),
+    [dotWorkspaceNotifications]
+  );
+  const dotByIssue = useMemo(
+    () => new Map(dotNotifications.map((n) => [n.issue_id, n])),
+    [dotNotifications]
+  );
   const queryClient = useQueryClient();
 
   // Two separate WebSocket connections: one for active, one for archived
@@ -179,7 +234,7 @@ export function useWorkspaces(): UseWorkspacesResult {
 
   // Wait for both streams to be initialized before fetching summaries
   // Fetch summaries for active workspaces
-  const { data: activeSummaries = new Map<string, WorkspaceSummary>() } =
+  const { data: activeSummaries = new Map<string, SidebarSummary>() } =
     useQuery({
       queryKey: workspaceSummaryKeys.byArchived(false, hostId),
       queryFn: () => fetchWorkspaceSummariesByArchived(false, hostId),
@@ -193,7 +248,7 @@ export function useWorkspaces(): UseWorkspacesResult {
     });
 
   // Fetch summaries for archived workspaces
-  const { data: archivedSummaries = new Map<string, WorkspaceSummary>() } =
+  const { data: archivedSummaries = new Map<string, SidebarSummary>() } =
     useQuery({
       queryKey: workspaceSummaryKeys.byArchived(true, hostId),
       queryFn: () => fetchWorkspaceSummariesByArchived(true, hostId),
@@ -281,8 +336,25 @@ export function useWorkspaces(): UseWorkspacesResult {
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
         );
       })
-      .map((ws) => toSidebarWorkspace(ws, activeSummaries.get(ws.id)));
-  }, [activeData, activeSummaries]);
+      .map((ws) =>
+        toSidebarWorkspace(
+          ws,
+          activeSummaries.get(ws.id),
+          workspaceDotNotification(
+            ws.task_id,
+            ws.task_id ? dotByIssue.get(ws.task_id) : undefined,
+            dotByWorkspace.get(ws.id)
+          ),
+          workspaceDotManaged(ws.id, ws.task_id, managedByWorkspace.get(ws.id))
+        )
+      );
+  }, [
+    activeData,
+    activeSummaries,
+    dotByIssue,
+    dotByWorkspace,
+    managedByWorkspace,
+  ]);
 
   const archivedWorkspaces = useMemo(() => {
     if (!archivedData?.workspaces) return [];
@@ -297,8 +369,25 @@ export function useWorkspaces(): UseWorkspacesResult {
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
         );
       })
-      .map((ws) => toSidebarWorkspace(ws, archivedSummaries.get(ws.id)));
-  }, [archivedData, archivedSummaries]);
+      .map((ws) =>
+        toSidebarWorkspace(
+          ws,
+          archivedSummaries.get(ws.id),
+          workspaceDotNotification(
+            ws.task_id,
+            ws.task_id ? dotByIssue.get(ws.task_id) : undefined,
+            dotByWorkspace.get(ws.id)
+          ),
+          workspaceDotManaged(ws.id, ws.task_id, managedByWorkspace.get(ws.id))
+        )
+      );
+  }, [
+    archivedData,
+    archivedSummaries,
+    dotByIssue,
+    dotByWorkspace,
+    managedByWorkspace,
+  ]);
 
   // The primary workspace list must not be blocked by archived workspace
   // initialization. Archived snapshots can be slow under load and are not

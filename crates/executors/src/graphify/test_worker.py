@@ -61,6 +61,60 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), b"")
         self.assertEqual(len(worker.status(self.db, "one")["trees"]), 2)
 
+    def test_live_snapshots_survive_history_trim(self):
+        # More than twelve distinct branches can all be live at the same time.
+        with self.db:
+            for i in range(90):
+                digest = f"snapshot-{i}"
+                self.db.execute("INSERT INTO graphs VALUES(?,?,?,?,?,?,?,?)",
+                                ("one", digest, i, 1, 1, 1, 0, b""))
+                self.db.execute("INSERT INTO sources VALUES(?,?,?)", ("one", digest, b""))
+                if i < 65:
+                    self.db.execute("INSERT INTO health VALUES(?,?,?,unixepoch(),?)",
+                                    ("one", f"tree-{i}", "ready", digest))
+            worker.retain(self.db, "one")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM graphs").fetchone()[0], 77)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM sources").fetchone()[0], 77)
+        self.assertTrue(all(t["state"] == "ready" for t in worker.status(self.db, "one")["trees"]))
+
+    def test_alias_must_be_registered_by_the_same_repo(self):
+        other = self.root / "registered"
+        self.git("worktree", "add", "-qb", "feature", str(other))
+        alias = self.root / "alias"
+        alias.symlink_to(other, target_is_directory=True)
+        job = dict(self.base, path=str(alias), tree="linked", registered=str(self.repo))
+        worker.refresh(self.db, job)
+        self.assertTrue(worker.query(self.db, job, "target"))
+        alias.unlink()
+        alias.symlink_to(self.cache, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            worker.query(self.db, job, "target")
+        worker.refresh(self.db, job)
+        self.assertEqual(worker.status(self.db, "one")["trees"][0]["state"], "unavailable")
+
+    def test_generic_followup_gets_real_dependencies_but_missing_symbol_stays_empty(self):
+        worker.refresh(self.db, self.base)
+        self.assertFalse(worker.query(self.db, self.base, "unrelated"))
+        rows = worker.query(self.db, self.base, "continue", metadata={})
+        self.assertTrue(rows)
+        self.assertTrue(all(len(row) == 5 and row[0] != row[3] for row in rows))
+        self.assertEqual(worker.query(self.db, self.base, ""), rows)
+
+    def test_portable_verification_beyond_128_files_and_dirty_bytes(self):
+        for index in range(130):
+            (self.repo / f"test file {index}.py").write_text("x = 1")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "large")
+        head = self.git("rev-parse", "HEAD").decode().strip()
+        blobs = ("sha1" if len(head) == 40 else "sha256", {})
+        worker.inventory(self.repo, blobs=blobs)
+        self.assertGreater(len(blobs[1]), 128)
+        self.assertEqual(worker.verified_commit(self.repo, head, blobs[1]), head)
+        (self.repo / "test file 129.py").write_text("x = 2")
+        worker.inventory(self.repo, blobs=blobs)
+        self.assertIsNone(worker.verified_commit(self.repo, head, blobs[1]))
+
     def test_staged_untracked_ignored_deleted_and_branch(self):
         worker.refresh(self.db, self.base)
         self.git("switch", "-qc", "test")
@@ -125,6 +179,15 @@ class GraphTests(unittest.TestCase):
             self.assertEqual(worker.query(self.db, self.base, "caller"), [["caller.py", "caller()"]])
             (self.repo / ".graphifyignore").write_text("caller.py\n")
             self.assertFalse(worker.query(self.db, self.base, "caller"))
+
+    def test_non_linux_receipts_use_local_worker_directory(self):
+        repo, execution = str(uuid.uuid4()), str(uuid.uuid4())
+        with patch.object(worker.sys, "platform", "win32"), \
+                patch.dict(os.environ, VK_EXECUTION_PROCESS_ID=execution):
+            self.assertTrue(worker.note_query(repo, True))
+            self.assertEqual(worker.receipt(repo, execution, True).parent, self.cache)
+            self.assertTrue(worker.consume(repo, execution, True))
+            self.assertFalse(worker.consume(repo, execution, True))
 
     def test_ranking_omits_prose_and_unrelated_edges(self):
         nodes = {"a": ["a.py", "a.py"], "b": ["a.py", "target()"],

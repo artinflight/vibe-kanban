@@ -1,0 +1,2 @@
+[Service]
+ExecReload=/usr/bin/timeout 12s /usr/bin/python3 -B @PUBLISHER_PATH@/wakewatch_queue_notes.py --apply

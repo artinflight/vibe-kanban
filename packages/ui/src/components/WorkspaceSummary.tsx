@@ -44,6 +44,7 @@ export interface WorkspaceSummaryProps extends DotActivityState {
   linesRemoved?: number;
   isActive?: boolean;
   isRunning?: boolean;
+  isQueued?: boolean;
   isPinned?: boolean;
   hasPendingApproval?: boolean;
   hasRunningDevServer?: boolean;
@@ -71,6 +72,7 @@ export function WorkspaceSummary({
   linesRemoved,
   isActive = false,
   isRunning = false,
+  isQueued = false,
   isPinned = false,
   hasPendingApproval = false,
   hasRunningDevServer = false,
@@ -96,7 +98,8 @@ export function WorkspaceSummary({
   const hasChanges = filesChanged !== undefined && filesChanged > 0;
   const hasDotActivity = dotUnreadCount > 0 || dotNeedsAttentionCount > 0;
   const isFailed =
-    latestProcessStatus === 'failed' || latestProcessStatus === 'killed';
+    !isQueued &&
+    (latestProcessStatus === 'failed' || latestProcessStatus === 'killed');
   const subagentCount = activeSubagentCount + unresolvedSubagentCount;
   const hasSubagentActivity = subagentCount > 0;
   const showMetadata =
@@ -127,7 +130,9 @@ export function WorkspaceSummary({
             ? 'Failed'
             : hasUnseenActivity
               ? 'New activity'
-              : 'Ready';
+              : isQueued
+                ? 'Queued'
+                : 'Ready';
     return (
       <article
         className={cn(

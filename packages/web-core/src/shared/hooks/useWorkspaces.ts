@@ -25,6 +25,19 @@ import type {
   ApiResponse,
 } from 'shared/types';
 
+import {
+  readWorkspaceQueue,
+  isWorkspaceQueued,
+  showInQueued,
+  visibleSummary,
+} from './workspaceQueue';
+
+type SidebarSummary = WorkspaceSummary & {
+  isQueued?: boolean;
+  wakeQuiet?: boolean;
+  wakeIntervention?: boolean;
+};
+
 // UI-specific workspace type for sidebar display
 export interface SidebarWorkspace {
   id: string;
@@ -37,6 +50,9 @@ export interface SidebarWorkspace {
   linesAdded?: number;
   linesRemoved?: number;
   isRunning?: boolean;
+  isQueued?: boolean;
+  wakeQuiet?: boolean;
+  wakeIntervention?: boolean;
   isPinned?: boolean;
   isArchived?: boolean;
   hasPendingApproval?: boolean;
@@ -74,7 +90,7 @@ type WorkspacesState = {
 // Transform WorkspaceWithStatus to SidebarWorkspace, optionally merging summary data
 function toSidebarWorkspace(
   ws: WorkspaceWithStatus,
-  summary?: WorkspaceSummary,
+  summary?: SidebarSummary,
   dot?: DotNotification,
   dotManaged = false
 ): SidebarWorkspace {
@@ -85,6 +101,9 @@ function toSidebarWorkspace(
       : ws.is_running;
 
   return {
+    isQueued: showInQueued(summary, ws.is_running, dot),
+    wakeQuiet: summary?.wakeQuiet,
+    wakeIntervention: summary?.wakeIntervention,
     id: ws.id,
     name: ws.name ?? ws.branch, // Use name if available, fallback to branch
     branch: ws.branch,
@@ -130,17 +149,17 @@ const ACTIVE_WORKSPACE_SUMMARY_REFRESH_MS = 3000;
 async function fetchWorkspaceSummariesByArchived(
   archived: boolean,
   hostId: string | null
-): Promise<Map<string, WorkspaceSummary>> {
+): Promise<Map<string, SidebarSummary>> {
   try {
     const basePath = hostId ? `/api/host/${hostId}` : '/api';
-    const response = await makeLocalApiRequest(
-      `${basePath}/workspaces/summaries`,
-      {
+    const [queue, response] = await Promise.all([
+      hostId ? new Map() : readWorkspaceQueue(),
+      makeLocalApiRequest(`${basePath}/workspaces/summaries`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ archived }),
-      }
-    );
+      }),
+    ]);
 
     if (!response.ok) {
       console.warn('Failed to fetch workspace summaries:', response.status);
@@ -152,9 +171,12 @@ async function fetchWorkspaceSummariesByArchived(
       return new Map();
     }
 
-    const map = new Map<string, WorkspaceSummary>();
+    const map = new Map<string, SidebarSummary>();
     for (const summary of data.data.summaries) {
-      map.set(summary.workspace_id, summary);
+      map.set(summary.workspace_id, {
+        ...visibleSummary(summary, queue),
+        isQueued: !archived && isWorkspaceQueued(summary, queue),
+      });
     }
     return map;
   } catch (err) {
@@ -212,7 +234,7 @@ export function useWorkspaces(): UseWorkspacesResult {
 
   // Wait for both streams to be initialized before fetching summaries
   // Fetch summaries for active workspaces
-  const { data: activeSummaries = new Map<string, WorkspaceSummary>() } =
+  const { data: activeSummaries = new Map<string, SidebarSummary>() } =
     useQuery({
       queryKey: workspaceSummaryKeys.byArchived(false, hostId),
       queryFn: () => fetchWorkspaceSummariesByArchived(false, hostId),
@@ -226,7 +248,7 @@ export function useWorkspaces(): UseWorkspacesResult {
     });
 
   // Fetch summaries for archived workspaces
-  const { data: archivedSummaries = new Map<string, WorkspaceSummary>() } =
+  const { data: archivedSummaries = new Map<string, SidebarSummary>() } =
     useQuery({
       queryKey: workspaceSummaryKeys.byArchived(true, hostId),
       queryFn: () => fetchWorkspaceSummariesByArchived(true, hostId),

@@ -11,6 +11,9 @@ import {
 
 type WorkspaceNotificationSnapshot = {
   isRunning: boolean;
+  wakeQuiet?: boolean;
+  deferred?: boolean;
+  latestSessionId?: string;
   latestProcessCompletedAt?: string;
   latestProcessStatus?: SidebarWorkspace['latestProcessStatus'];
 };
@@ -35,6 +38,8 @@ function toSnapshot(
 ): WorkspaceNotificationSnapshot {
   return {
     isRunning: workspace.isRunning ?? false,
+    wakeQuiet: workspace.wakeQuiet,
+    latestSessionId: workspace.latestSessionId,
     latestProcessCompletedAt: workspace.latestProcessCompletedAt,
     latestProcessStatus: workspace.latestProcessStatus,
   };
@@ -67,7 +72,28 @@ export function AppWorkspaceCompletionNotifications() {
 
     for (const workspace of workspaces) {
       const previous = previousByWorkspaceIdRef.current.get(workspace.id);
-      if (!previous?.isRunning || workspace.isRunning) {
+      // The queue reader caches for two seconds. Give it one refresh
+      // to bind an initial handoff even if it started as a manual turn.
+      if (
+        previous?.isRunning &&
+        !previous.deferred &&
+        !workspace.isRunning &&
+        workspace.latestSessionId === previous.latestSessionId &&
+        workspace.wakeQuiet === undefined
+      ) {
+        nextByWorkspaceId.set(workspace.id, { ...previous, deferred: true });
+        continue;
+      }
+      const lateDecision =
+        previous?.wakeQuiet &&
+        workspace.wakeIntervention &&
+        previous.latestProcessCompletedAt ===
+          workspace.latestProcessCompletedAt;
+      if (
+        (!previous?.isRunning && !lateDecision) ||
+        workspace.isRunning ||
+        !previous
+      ) {
         continue;
       }
 
@@ -79,13 +105,22 @@ export function AppWorkspaceCompletionNotifications() {
         workspace.latestProcessStatus === 'completed' ||
         workspace.latestProcessStatus === 'failed';
 
-      if (!completedAtChanged || !completedOrFailed) {
+      if (
+        (!completedAtChanged && !lateDecision) ||
+        !completedOrFailed ||
+        workspace.wakeQuiet ||
+        workspace.isQueued
+      ) {
         continue;
       }
 
       void showBrowserNotification({
-        title: notificationTitle(workspace),
-        body: notificationBody(workspace),
+        title: workspace.wakeIntervention
+          ? 'WakeWatch needs your input — ' + workspace.name
+          : notificationTitle(workspace),
+        body: workspace.wakeIntervention
+          ? 'Open the conversation to review the requested action.'
+          : notificationBody(workspace),
         tag: `vk-workspace-${workspace.id}`,
       });
     }

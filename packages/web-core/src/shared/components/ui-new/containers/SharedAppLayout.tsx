@@ -64,6 +64,11 @@ import { useRemoteCloudHostsAppBarModel } from '@/shared/hooks/useRemoteCloudHos
 import { projectsApi, workspacesApi } from '@/shared/lib/api';
 import { getLocalProjectColor } from '@vibe/ui/lib/projectAppearance';
 
+import {
+  readWorkspaceQueue,
+  visibleSummary,
+} from '@/shared/hooks/workspaceQueue';
+
 function workspaceNeedsReview(workspace: {
   has_pending_approval?: boolean;
   has_unseen_turns?: boolean;
@@ -227,7 +232,13 @@ export function SharedAppLayout() {
     isLoading: isActiveWorkspaceSummariesLoading,
   } = useQuery({
     queryKey: ['workspace-summaries', 'active'],
-    queryFn: () => workspacesApi.listSummaries(false),
+    queryFn: async () => {
+      const [summaries, queue] = await Promise.all([
+        workspacesApi.listSummaries(false),
+        readWorkspaceQueue(),
+      ]);
+      return summaries.map((summary) => visibleSummary(summary, queue));
+    },
     staleTime: 1000,
     refetchInterval: 15000,
   });

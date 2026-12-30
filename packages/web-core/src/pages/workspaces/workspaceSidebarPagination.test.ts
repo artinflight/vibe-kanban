@@ -8,6 +8,7 @@ const idle = Array.from({ length: 50 }, (_, index) => ({
 const actionable = [
   { id: 'unread', hasUnseenActivity: true },
   { id: 'running', isRunning: true },
+  { id: 'queued', isQueued: true },
   { id: 'approval', hasPendingApproval: true },
   { id: 'subagent', activeSubagentCount: 1 },
   { id: 'unresolved', unresolvedSubagentCount: 1 },
@@ -31,5 +32,5 @@ test('flat layout retains ordinary pagination and search returns all matches', (
 
 test('loading more preserves sort order and does not duplicate priority entries', () => {
   const rows = [...idle, ...actionable, { id: 'older-idle' }];
-  assert.deepEqual(paginateWorkspaceSidebar(rows, 58, false, true), rows);
+  assert.deepEqual(paginateWorkspaceSidebar(rows, 59, false, true), rows);
 });

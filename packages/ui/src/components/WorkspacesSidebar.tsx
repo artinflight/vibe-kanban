@@ -35,6 +35,7 @@ export interface WorkspacesSidebarWorkspace extends DotActivityState {
   linesAdded?: number;
   linesRemoved?: number;
   isRunning?: boolean;
+  isQueued?: boolean;
   isPinned?: boolean;
   hasPendingApproval?: boolean;
   hasRunningDevServer?: boolean;
@@ -184,6 +185,7 @@ function WorkspaceList({
           linesRemoved={workspace.linesRemoved}
           isActive={selectedWorkspaceId === workspace.id}
           isRunning={workspace.isRunning}
+          isQueued={workspace.isQueued}
           isPinned={workspace.isPinned}
           hasPendingApproval={workspace.hasPendingApproval}
           hasRunningDevServer={workspace.hasRunningDevServer}
@@ -292,6 +294,7 @@ export function WorkspacesSidebar({
     readLaterWorkspaces,
     idleWorkspaces,
     runningWorkspaces,
+    queuedWorkspaces,
   } = useMemo(
     () => workspaceSidebarSections(activityWorkspaces ?? workspaces),
     [workspaces, activityWorkspaces]
@@ -340,6 +343,13 @@ export function WorkspacesSidebar({
       rows: runningWorkspaces,
       count: runningWorkspaces.length,
       persistKey: persistKeys.running,
+    },
+    {
+      id: 'queued',
+      title: 'Queued',
+      rows: queuedWorkspaces,
+      count: queuedWorkspaces.length,
+      persistKey: 'workspaces-sidebar-queued',
     },
     {
       id: 'ready',
@@ -475,6 +485,7 @@ export function WorkspacesSidebar({
               ],
               ['later', t('common:workspaces.readLater'), laterCount],
               ['running', 'Running', runningWorkspaces.length],
+              ['queued', 'Queued', queuedWorkspaces.length],
               [
                 'ready',
                 t('common:workspaces.completed'),
@@ -635,6 +646,7 @@ export function WorkspacesSidebar({
                   linesRemoved={workspace.linesRemoved}
                   isActive={selectedWorkspaceId === workspace.id}
                   isRunning={workspace.isRunning}
+                  isQueued={workspace.isQueued}
                   isPinned={workspace.isPinned}
                   hasPendingApproval={workspace.hasPendingApproval}
                   hasRunningDevServer={workspace.hasRunningDevServer}

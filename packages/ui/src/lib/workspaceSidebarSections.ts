@@ -1,5 +1,6 @@
 export interface SidebarActivity {
   isRunning?: boolean;
+  isQueued?: boolean;
   hasPendingApproval?: boolean;
   hasUnseenActivity?: boolean;
   dotUnreadCount?: number;
@@ -12,9 +13,8 @@ export interface SidebarActivity {
 export const hasUnreadSidebarActivity = (workspace: SidebarActivity) =>
   !!workspace.hasUnseenActivity || (workspace.dotUnreadCount ?? 0) > 0;
 
-export function workspaceSidebarSections<T extends SidebarActivity>(
-  collection: T[]
-) {
+export function workspaceSidebarSections<T extends SidebarActivity>(rows: T[]) {
+  const collection = rows.filter((ws) => !ws.isQueued);
   const isActive = (ws: T) =>
     !!ws.isRunning ||
     (ws.activeSubagentCount ?? 0) + (ws.unresolvedSubagentCount ?? 0) > 0;
@@ -24,6 +24,7 @@ export function workspaceSidebarSections<T extends SidebarActivity>(
     ws.hasPendingApproval ||
     (!isActive(ws) && hasUnreadSidebarActivity(ws));
   return {
+    queuedWorkspaces: rows.filter((ws) => ws.isQueued),
     raisedHandWorkspaces: collection.filter(
       (ws) => !isDeferred(ws) && needsAttention(ws)
     ),

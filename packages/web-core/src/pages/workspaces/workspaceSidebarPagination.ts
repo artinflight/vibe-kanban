@@ -1,5 +1,6 @@
 interface WorkspaceActivity {
   readLater?: boolean;
+  isQueued?: boolean;
   isRunning?: boolean;
   hasPendingApproval?: boolean;
   hasUnseenActivity?: boolean;
@@ -23,7 +24,8 @@ export function paginateWorkspaceSidebar<T extends WorkspaceActivity>(
       workspace.readLater ||
       index < limit ||
       (accordion &&
-        (workspace.isRunning ||
+        (workspace.isQueued ||
+          workspace.isRunning ||
           workspace.hasPendingApproval ||
           workspace.hasUnseenActivity ||
           (workspace.dotUnreadCount ?? 0) > 0 ||
